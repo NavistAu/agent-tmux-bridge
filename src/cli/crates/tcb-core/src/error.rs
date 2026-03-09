@@ -1,0 +1,30 @@
+use thiserror::Error;
+
+#[derive(Error, Debug)]
+pub enum TcbError {
+    #[error("tmux pane '{0}' not found")]
+    PaneNotFound(String),
+
+    #[error("pane '{0}' is not registered — use `tcb mark` first")]
+    PaneNotRegistered(String),
+
+    #[error("codeword '{0}' not found — use `tcb list` to see registered panes")]
+    CodewordNotFound(String),
+
+    #[error("codeword '{0}' is already in use by pane {1}")]
+    CodewordTaken(String, String),
+
+    #[error("pane '{0}' is locked by session {1}")]
+    PaneLocked(String, String),
+
+    #[error("tmux command failed: {0}")]
+    TmuxCommand(String),
+
+    #[error("tmux is not running")]
+    TmuxNotRunning,
+
+    #[error(transparent)]
+    Io(#[from] std::io::Error),
+}
+
+pub type Result<T> = std::result::Result<T, TcbError>;
