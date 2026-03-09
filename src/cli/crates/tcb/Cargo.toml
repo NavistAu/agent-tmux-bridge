@@ -1,0 +1,9 @@
+[package]
+name = "tcb"
+version.workspace = true
+edition.workspace = true
+
+[dependencies]
+tcb-core = { path = "../tcb-core" }
+clap = { version = "4", features = ["derive"] }
+serde_json = "1"
