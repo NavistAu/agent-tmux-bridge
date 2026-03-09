@@ -1,0 +1,280 @@
+#!/bin/bash
+# tmux-exec: Interact with tmux panes — shared workspace for Claude and user
+set -uo pipefail
+
+# ── Configuration ─────────────────────────────────────────────────────────
+
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+TMUX_EXEC_HUMAN="${TMUX_EXEC_HUMAN:-false}"
+TMUX_EXEC_SPEED="${TMUX_EXEC_SPEED:-fast}"
+TMUX_EXEC_FAST_BASE="${TMUX_EXEC_FAST_BASE:-50}"
+TMUX_EXEC_FAST_JITTER="${TMUX_EXEC_FAST_JITTER:-80}"
+TMUX_EXEC_NORMAL_BASE="${TMUX_EXEC_NORMAL_BASE:-110}"
+TMUX_EXEC_NORMAL_JITTER="${TMUX_EXEC_NORMAL_JITTER:-130}"
+TMUX_EXEC_SLOW_BASE="${TMUX_EXEC_SLOW_BASE:-220}"
+TMUX_EXEC_SLOW_JITTER="${TMUX_EXEC_SLOW_JITTER:-180}"
+
+[[ -f "$SCRIPT_DIR/config" ]] && source "$SCRIPT_DIR/config"
+
+# ── Typing emulation ────────────────────────────────────────────────────────
+
+human_type() {
+  local pane="$1" text="$2" speed="${3:-$TMUX_EXEC_SPEED}"
+  local i char ms base jitter
+
+  case "$speed" in
+    fast)   base=$TMUX_EXEC_FAST_BASE;   jitter=$TMUX_EXEC_FAST_JITTER ;;
+    normal) base=$TMUX_EXEC_NORMAL_BASE; jitter=$TMUX_EXEC_NORMAL_JITTER ;;
+    slow)   base=$TMUX_EXEC_SLOW_BASE;   jitter=$TMUX_EXEC_SLOW_JITTER ;;
+    *)      base=$TMUX_EXEC_FAST_BASE;   jitter=$TMUX_EXEC_FAST_JITTER ;;
+  esac
+
+  for ((i=0; i<${#text}; i++)); do
+    char="${text:$i:1}"
+    tmux send-keys -t "$pane" -l "$char"
+    ms=$(( base + RANDOM % jitter ))
+    sleep "$(printf '0.%03d' "$ms")"
+    # Extra pause at word boundaries
+    [[ "$char" == " " ]] && sleep "$(printf '0.%03d' $(( base / 2 )) )"
+  done
+}
+
+send_text() {
+  local pane="$1" text="$2" human="${3:-}" speed="${4:-fast}"
+  if [[ -n "$human" ]]; then
+    human_type "$pane" "$text" "$speed"
+  else
+    tmux send-keys -t "$pane" -l "$text"
+  fi
+}
+
+send_enter() {
+  local pane="$1" human="${2:-}"
+  if [[ -n "$human" ]]; then
+    sleep "$(printf '0.%03d' $(( 150 + RANDOM % 200 )) )"
+  fi
+  tmux send-keys -t "$pane" Enter
+}
+
+# ── Pane validation ─────────────────────────────────────────────────────────
+
+validate_pane() {
+  local pane="$1"
+  # list-panes -t with a filter is the reliable way to check pane existence
+  tmux list-panes -t "$pane" -F '#{pane_id}' >/dev/null 2>&1 || {
+    echo "Error: tmux pane '$pane' not found" >&2
+    echo "Run 'tmux-exec list' to see available panes" >&2
+    exit 125
+  }
+}
+
+# ── Commands ─────────────────────────────────────────────────────────────────
+
+cmd_list() {
+  local verbose=""
+  [[ "${1:-}" == "-v" || "${1:-}" == "--verbose" ]] && verbose=1
+
+  local sep=$'\t'
+  local fmt="#{session_name}:#{window_index}.#{pane_index}${sep}#{pane_current_command}${sep}#{pane_current_path}${sep}#{pane_width}x#{pane_height}${sep}#{?pane_active,*,}"
+
+  echo "PANE                CMD             PATH                                     SIZE      ACT"
+  echo "──────────────────  ──────────────  ───────────────────────────────────────  ────────  ───"
+
+  while IFS=$'\t' read -r pane cmd path size active; do
+    if [[ -n "$verbose" ]]; then
+      preview=$(tmux capture-pane -t "$pane" -p 2>/dev/null | grep -v '^$' | tail -1 | cut -c1-60)
+      printf "%-18s  %-14s  %-39s  %-8s  %s\n" "$pane" "$cmd" "$path" "$size" "$active"
+      [[ -n "$preview" ]] && printf "  └─ %s\n" "$preview"
+    else
+      printf "%-18s  %-14s  %-39s  %-8s  %s\n" "$pane" "$cmd" "$path" "$size" "$active"
+    fi
+  done < <(tmux list-panes -a -F "$fmt" 2>/dev/null)
+}
+
+cmd_find() {
+  local pattern="${1:?Usage: tmux-exec find <pattern>}"
+  local pane_fmt="#{session_name}:#{window_index}.#{pane_index}"
+
+  while read -r pane; do
+    local content
+    content=$(tmux capture-pane -t "$pane" -p -S -100 2>/dev/null) || continue
+    if echo "$content" | grep -qi "$pattern"; then
+      local cmd
+      cmd=$(tmux display-message -t "$pane" -p '#{pane_current_command}' 2>/dev/null)
+      local match
+      match=$(echo "$content" | grep -i "$pattern" | tail -1 | cut -c1-80)
+      printf "%s  (%s)\n  └─ %s\n" "$pane" "$cmd" "$match"
+    fi
+  done < <(tmux list-panes -a -F "$pane_fmt" 2>/dev/null)
+}
+
+cmd_read() {
+  local pane="" lines=50
+  while [[ $# -gt 0 ]]; do
+    case "$1" in
+      --lines|-n) lines="$2"; shift 2 ;;
+      --help)
+        echo "Usage: tmux-exec read <pane> [--lines N]" >&2
+        exit 0 ;;
+      *) pane="$1"; shift ;;
+    esac
+  done
+
+  [[ -n "$pane" ]] || { echo "Usage: tmux-exec read <pane> [--lines N]" >&2; exit 1; }
+  validate_pane "$pane"
+  tmux capture-pane -t "$pane" -p -S -"$lines"
+}
+
+cmd_send() {
+  local pane="" text="" human="" speed="$TMUX_EXEC_SPEED" enter=1
+  [[ "$TMUX_EXEC_HUMAN" == "true" || "$TMUX_EXEC_HUMAN" == "1" ]] && human=1
+  while [[ $# -gt 0 ]]; do
+    case "$1" in
+      --human)  human=1; shift ;;
+      --speed)  speed="$2"; shift 2 ;;
+      --no-enter) enter=0; shift ;;
+      --help)
+        cat >&2 <<'EOF'
+Usage: tmux-exec send <pane> <text> [--human] [--speed fast|normal|slow] [--no-enter]
+Send text to a tmux pane. Optionally emulate human typing.
+EOF
+        exit 0 ;;
+      *)
+        if [[ -z "$pane" ]]; then pane="$1"
+        elif [[ -z "$text" ]]; then text="$1"
+        fi
+        shift ;;
+    esac
+  done
+
+  [[ -n "$pane" && -n "$text" ]] || { echo "Usage: tmux-exec send <pane> <text>" >&2; exit 1; }
+  validate_pane "$pane"
+
+  send_text "$pane" "$text" "$human" "$speed"
+  [[ "$enter" -eq 1 ]] && send_enter "$pane" "$human"
+}
+
+cmd_run() {
+  local pane="" cmd="" timeout=120 poll=0.2 human="" speed="$TMUX_EXEC_SPEED"
+  [[ "$TMUX_EXEC_HUMAN" == "true" || "$TMUX_EXEC_HUMAN" == "1" ]] && human=1
+  while [[ $# -gt 0 ]]; do
+    case "$1" in
+      --timeout)  timeout="$2"; shift 2 ;;
+      --poll)     poll="$2"; shift 2 ;;
+      --human)    human=1; shift ;;
+      --speed)    speed="$2"; shift 2 ;;
+      --help)
+        cat >&2 <<'EOF'
+Usage: tmux-exec run <pane> <command> [--timeout N] [--human] [--speed fast|normal|slow]
+Execute command, wait for completion, return only the command's output.
+Exit code mirrors the remote command. 124 = timeout.
+EOF
+        exit 0 ;;
+      *)
+        if [[ -z "$pane" ]]; then pane="$1"
+        elif [[ -z "$cmd" ]]; then cmd="$1"
+        fi
+        shift ;;
+    esac
+  done
+
+  [[ -n "$pane" && -n "$cmd" ]] || { echo "Usage: tmux-exec run <pane> <cmd>" >&2; exit 1; }
+  validate_pane "$pane"
+
+  # Unique markers
+  local mid sm em
+  mid=$(date +%s%N)
+  sm="__TMUXEXEC_${mid}_S__"
+  em="__TMUXEXEC_${mid}_E__"
+
+  # Send: start marker → command → end marker with exit code
+  send_text "$pane" "echo $sm" "$human" "$speed"
+  send_enter "$pane" "$human"
+  sleep 0.15
+
+  send_text "$pane" "$cmd" "$human" "$speed"
+  send_enter "$pane" "$human"
+  sleep 0.15
+
+  send_text "$pane" "echo \${?}_${em}" "$human" "$speed"
+  send_enter "$pane" "$human"
+
+  # Poll for end marker
+  local tries=$(( ${timeout%.*} * 5 ))
+  for ((i=0; i<tries; i++)); do
+    sleep "$poll"
+
+    local cap
+    cap=$(tmux capture-pane -t "$pane" -p -S -500 2>/dev/null) || continue
+
+    # End marker line format: <exitcode>_<end_marker>
+    if echo "$cap" | grep -q "^[0-9]*_${em}$"; then
+      # Extract exit code
+      local ec_line ec
+      ec_line=$(echo "$cap" | grep "^[0-9]*_${em}$" | head -1)
+      ec=${ec_line%%_*}
+
+      # Find line positions using exact-line match
+      local sl el
+      sl=$(echo "$cap" | grep -nxF "$sm" | tail -1 | cut -d: -f1)
+      el=$(echo "$cap" | grep -n "^[0-9]*_${em}$" | head -1 | cut -d: -f1)
+
+      if [[ -n "$sl" && -n "$el" ]]; then
+        # Layout:
+        #   SL:   start marker output
+        #   SL+1: prompt + command (typed)
+        #   SL+2: first output line       ← FROM
+        #   ...
+        #   EL-2: last output line         ← TO
+        #   EL-1: prompt + echo exit marker
+        #   EL:   exit marker output
+        local from=$(( sl + 2 )) to=$(( el - 2 ))
+        [[ $from -le $to ]] && echo "$cap" | sed -n "${from},${to}p"
+      fi
+
+      exit "${ec:-0}"
+    fi
+  done
+
+  echo "TIMEOUT: Command did not complete within ${timeout}s" >&2
+  exit 124
+}
+
+# ── Main ─────────────────────────────────────────────────────────────────────
+
+usage() {
+  cat >&2 <<'EOF'
+Usage: tmux-exec <command> [args...]
+
+Interact with tmux panes — shared workspace between Claude and user.
+
+Commands:
+  list [-v]                    Show all panes (verbose: with content preview)
+  find <pattern>               Find panes by content grep
+  read <pane> [--lines N]      Read pane contents
+  run  <pane> <cmd> [opts]     Execute and capture output
+  send <pane> <text> [opts]    Send text (no output capture)
+
+Typing emulation (for run/send):
+  --human                      Type like a human (off by default)
+  --speed fast|normal|slow     Typing speed (default: fast)
+
+Configuration:
+  Edit config file next to this script to change defaults.
+  Speeds and human mode are configurable.
+EOF
+  exit 1
+}
+
+[[ $# -ge 1 ]] || usage
+
+subcmd="$1"; shift
+case "$subcmd" in
+  list) cmd_list "$@" ;;
+  find) cmd_find "$@" ;;
+  read) cmd_read "$@" ;;
+  run)  cmd_run "$@" ;;
+  send) cmd_send "$@" ;;
+  -h|--help|help) usage ;;
+  *) echo "Unknown command: $subcmd" >&2; usage ;;
+esac

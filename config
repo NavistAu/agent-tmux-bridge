@@ -1,0 +1,16 @@
+# tmux-exec configuration
+# Human typing emulation: true/false (default: false)
+TMUX_EXEC_HUMAN=false
+
+# Typing speed: fast, normal, slow
+TMUX_EXEC_SPEED=fast
+
+# Speed tuning (milliseconds per character)
+# base = minimum delay, jitter = random additional delay
+# Calibrated for ~120-180 WPM typist
+TMUX_EXEC_FAST_BASE=30
+TMUX_EXEC_FAST_JITTER=40
+TMUX_EXEC_NORMAL_BASE=55
+TMUX_EXEC_NORMAL_JITTER=50
+TMUX_EXEC_SLOW_BASE=110
+TMUX_EXEC_SLOW_JITTER=100
