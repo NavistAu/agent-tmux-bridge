@@ -1,5 +1,5 @@
 ---
-name: tmux-remote-exec
+name: tmux-claude-bridge
 description: >-
   Use when the user has tmux sessions open and wants Claude to work in the same
   terminal space. Enables shared workspace — user and Claude see the same panes,
@@ -7,76 +7,64 @@ description: >-
   build watchers, log tailing, or any interactive terminal the user has open.
 ---
 
-# Tmux Shared Workspace
+# TCB — Tmux Claude Bridge
 
-Work alongside the user in their tmux sessions. Both sides see the same panes —
-the user can watch Claude type commands, Claude can read what the user does.
+Work alongside the user in their tmux sessions. Both sides see the same panes.
 
-**Script location:** `~/.claude/skills/tmux-remote-exec/tmux-exec`
+**Script location:** `~/.claude/skills/tmux-claude-bridge/scripts/tcb-wrapper.sh`
+**Binary name:** `tcb` (via wrapper)
 
 ## Quick Reference
 
 | Command | Description |
 |---------|-------------|
-| `tmux-exec list [-v]` | Show all panes (verbose: with content preview) |
-| `tmux-exec find <pattern>` | Find panes by content grep |
-| `tmux-exec read <pane>` | Read current pane contents |
-| `tmux-exec run <pane> <cmd>` | Execute command and capture output |
-| `tmux-exec send <pane> <text>` | Send text without capturing output |
+| `tcb list` | Show all panes with registration status |
+| `tcb mark <name> --pane <id>` | Register a pane with a codeword |
+| `tcb unmark <name>` | Unregister a pane |
+| `tcb read <name>` | Read pane contents |
+| `tcb find <pattern>` | Search pane content |
+| `tcb status <name>` | Show pane state (host, cwd, process) |
+| `tcb send <name> <text>` | Send text to a pane |
+| `tcb signal <name> <key>` | Send signal key (C-c, C-d, Escape) |
 
-## Two-Phase Workflow
+All commands output JSON by default. Add `--plain` for human-readable text.
 
-### 1. Discover the right pane
+## Mandatory Rules
 
-```bash
-# Overview of all panes
-tmux-exec list
+1. **Always `tcb status` before first interaction** with any pane in a session.
+2. **Never send `exit`, `logout`, or Ctrl+D** unless the user explicitly asks.
+3. **Always use codewords**, never raw pane IDs. Use `tcb list` to discover panes, ask the user to `tcb mark` the pane they want you to use.
+4. **Use the Agent tool for multi-step tmux workflows.** The subagent owns the interaction and returns a summary. This keeps the main context clean.
 
-# With content previews (slower, reads each pane)
-tmux-exec list -v
+## Workflow
 
-# Search for a specific pane by content
-tmux-exec find "root@freeipa"
-tmux-exec find "npm run dev"
-```
-
-### 2. Interact
+### 1. Discover panes
 
 ```bash
-# Execute and capture output (for programmatic use)
-tmux-exec run "6:1.4" "systemctl status nginx"
-
-# Just send text (for interactive/visual work)
-tmux-exec send "6:1.4" "cd /var/log"
+tcb list
 ```
 
-## Human Typing Mode
+Ask the user which pane to use. They register it:
+```bash
+tcb mark infra --pane 6:1.4
+```
 
-Add `--human` to make Claude type visibly — the user can follow along in real time.
+### 2. Check state before acting
 
 ```bash
-tmux-exec run "6:1.4" "kubectl get pods" --human
-tmux-exec run "6:1.4" "git log --oneline -5" --human --speed normal
-tmux-exec send "6:1.4" "vim config.yaml" --human --speed slow
+tcb status infra
 ```
 
-Speeds: `fast` (~30 chars/sec), `normal` (~12 chars/sec), `slow` (~6 chars/sec)
+### 3. Interact
 
-## Sub-Agent Pattern
-
-Use **Bash sub-agents** via the Task tool to keep the main context clean:
-
-```
-Task(subagent_type="Bash", prompt="""
-Run and return output:
-~/.claude/skills/tmux-remote-exec/tmux-exec run "6:1.4" "command" --timeout 30
-""")
+```bash
+tcb send infra "systemctl status nginx"
+tcb read infra --lines 30
 ```
 
-Launch multiple sub-agents in parallel for independent commands.
+### 4. Signal if needed
 
-## Limitations
-
-- **Non-interactive only** for `run`: Cannot handle password prompts or confirmations. Use `send` for interactive work (but no output capture).
-- **Scrollback**: Captures up to 500 lines per `run` invocation.
-- **Single-line commands**: For multi-line scripts, write to a temp file first.
+```bash
+tcb signal infra C-c    # interrupt
+tcb signal infra Escape  # escape key
+```
