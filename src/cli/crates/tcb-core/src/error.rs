@@ -17,6 +17,12 @@ pub enum TcbError {
     #[error("pane '{0}' is locked by session {1}")]
     PaneLocked(String, String),
 
+    #[error("command timed out after {0}s")]
+    Timeout(u64),
+
+    #[error("capture failed: {0}")]
+    CaptureError(String),
+
     #[error("tmux command failed: {0}")]
     TmuxCommand(String),
 

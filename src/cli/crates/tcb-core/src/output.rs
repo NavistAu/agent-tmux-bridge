@@ -70,6 +70,20 @@ pub struct MarkResponse {
     pub pane_id: String,
 }
 
+/// Response from `tcb run`.
+#[derive(Debug, Serialize)]
+pub struct RunResponse {
+    pub status: String,
+    pub exit_code: Option<i32>,
+    pub pane: PaneInfo,
+    pub output: String,
+    pub lines: usize,
+    pub truncated: bool,
+    pub redacted: u32,
+    pub elapsed: String,
+    pub mode: String,
+}
+
 /// Generic error response for JSON output.
 #[derive(Debug, Serialize)]
 pub struct ErrorResponse {

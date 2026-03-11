@@ -1,5 +1,6 @@
 use crate::error::{Result, TcbError};
 use std::process::Command;
+use std::time::{Duration, Instant};
 
 /// Run a tmux command and return stdout as a string.
 /// Returns TmuxNotRunning if tmux server isn't running.
@@ -105,4 +106,46 @@ pub fn unset_pane_option(pane_id: &str, option: &str) -> Result<()> {
 /// List all panes across all sessions. Returns raw tmux format output.
 pub fn list_all_panes(format: &str) -> Result<String> {
     tmux_cmd(&["list-panes", "-a", "-F", format])
+}
+
+/// Block on a tmux wait-for channel with timeout.
+/// Uses polling via try_wait since tmux wait-for has no built-in timeout.
+pub fn wait_for(channel: &str, timeout: Duration) -> Result<()> {
+    let mut child = Command::new("tmux")
+        .args(["wait-for", channel])
+        .spawn()
+        .map_err(TcbError::Io)?;
+
+    let start = Instant::now();
+    loop {
+        match child.try_wait().map_err(TcbError::Io)? {
+            Some(status) => {
+                return if status.success() {
+                    Ok(())
+                } else {
+                    Err(TcbError::TmuxCommand("wait-for failed".to_string()))
+                };
+            }
+            None => {
+                if start.elapsed() > timeout {
+                    child.kill().ok();
+                    child.wait().ok();
+                    return Err(TcbError::Timeout(timeout.as_secs()));
+                }
+                std::thread::sleep(Duration::from_millis(50));
+            }
+        }
+    }
+}
+
+/// Start pipe-pane, streaming pane output to a file.
+pub fn pipe_pane_start(pane_id: &str, file: &str) -> Result<()> {
+    tmux_cmd(&["pipe-pane", "-t", pane_id, &format!("cat >> '{file}'")])?;
+    Ok(())
+}
+
+/// Stop pipe-pane on a pane.
+pub fn pipe_pane_stop(pane_id: &str) -> Result<()> {
+    tmux_cmd(&["pipe-pane", "-t", pane_id])?;
+    Ok(())
 }
