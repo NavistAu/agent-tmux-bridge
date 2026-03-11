@@ -26,6 +26,8 @@ Work alongside the user in their tmux sessions. Both sides see the same panes.
 | `tcb status <name>` | Show pane state (host, cwd, process) |
 | `tcb send <name> <text>` | Send text to a pane |
 | `tcb signal <name> <key>` | Send signal key (C-c, C-d, Escape) |
+| `tcb run <name> <cmd>` | Execute command and capture output (JSON) |
+| `tcb shell-init` | Output shell integration script for sourcing |
 
 All commands output JSON by default. Add `--plain` for human-readable text.
 
@@ -55,14 +57,31 @@ tcb mark infra --pane 6:1.4
 tcb status infra
 ```
 
-### 3. Interact
+### 3. Run commands (with output capture)
+
+If shell integration is available (preferred):
+```bash
+tcb run infra "systemctl status nginx"
+```
+
+Returns structured JSON with exit code, output, and capture mode.
+Falls back to pipe-pane mode automatically if shell integration isn't sourced.
+
+To enable shell integration in a pane, source it first:
+```bash
+eval "$(tcb shell-init)"
+```
+
+`tcb status` shows the active capture mode (`shell-integration`, `pipe-pane`, or `unknown`).
+
+### 4. Send text without capture
 
 ```bash
 tcb send infra "systemctl status nginx"
 tcb read infra --lines 30
 ```
 
-### 4. Signal if needed
+### 5. Signal if needed
 
 ```bash
 tcb signal infra C-c    # interrupt
