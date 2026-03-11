@@ -54,7 +54,7 @@ fn generate_seq_id() -> String {
         .duration_since(UNIX_EPOCH)
         .unwrap()
         .as_nanos();
-    format!("{:x}", nanos)
+    format!("{:x}-{:x}", nanos, std::process::id())
 }
 
 /// Escape single quotes for shell embedding: ' becomes '\''
@@ -76,7 +76,11 @@ fn run_shell_integration(pane_id: &str, cmd: &str, timeout: Duration) -> Result<
     tmux::send_enter(pane_id)?;
 
     // Wait for completion (shell function signals via tmux wait-for)
-    tmux::wait_for(&channel, timeout)?;
+    if let Err(e) = tmux::wait_for(&channel, timeout) {
+        std::fs::remove_file(&outfile).ok();
+        std::fs::remove_file(&rcfile).ok();
+        return Err(e);
+    }
 
     // Read output file
     let output = std::fs::read_to_string(&outfile)
@@ -118,7 +122,14 @@ fn run_pipe_pane(pane_id: &str, cmd: &str, timeout: Duration) -> Result<RunResul
     tmux::send_enter(pane_id)?;
 
     // Poll for end marker with adaptive backoff
-    let content = poll_for_marker(&pipe_file, &end_marker, timeout)?;
+    let content = match poll_for_marker(&pipe_file, &end_marker, timeout) {
+        Ok(c) => c,
+        Err(e) => {
+            tmux::pipe_pane_stop(pane_id).ok();
+            std::fs::remove_file(&pipe_file).ok();
+            return Err(e);
+        }
+    };
 
     // Disable pipe-pane
     tmux::pipe_pane_stop(pane_id)?;
