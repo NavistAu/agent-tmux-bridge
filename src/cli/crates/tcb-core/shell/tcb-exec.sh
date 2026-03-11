@@ -24,5 +24,5 @@ __tcb_exec() {
 
 # Register capture mode with tmux so tcb can auto-detect
 if [ -n "$TMUX_PANE" ]; then
-    tmux set-option -p "@tcb_mode" "shell-integration" 2>/dev/null
+    tmux set-option -p -t "$TMUX_PANE" "@tcb_mode" "shell-integration" 2>/dev/null
 fi
