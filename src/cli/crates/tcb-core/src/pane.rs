@@ -1,3 +1,4 @@
+use crate::capture;
 use crate::error::{Result, TcbError};
 use crate::output::PaneInfo;
 use crate::tmux;
@@ -54,6 +55,9 @@ pub fn list_panes() -> Result<Vec<PaneInfo>> {
         let locked = tmux::get_pane_option(&raw.id, TCB_LOCK_OPTION)?;
 
         let host = extract_hostname(&raw.id).unwrap_or_else(|| "localhost".to_string());
+        let mode = capture::detect_mode(&raw.id)
+            .map(|m| m.as_str().to_string())
+            .unwrap_or_else(|_| "unknown".to_string());
 
         panes.push(PaneInfo {
             name,
@@ -61,7 +65,7 @@ pub fn list_panes() -> Result<Vec<PaneInfo>> {
             host,
             cwd: raw.cwd,
             cmd: raw.cmd,
-            mode: "unknown".to_string(), // capture mode detection is Phase 2
+            mode,
             locked,
         });
     }
