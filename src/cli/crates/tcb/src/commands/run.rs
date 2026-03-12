@@ -10,7 +10,7 @@ pub fn run(target: &str, command: &str, timeout: u64, force: bool, plain: bool) 
     };
 
     let start = Instant::now();
-    let result = match capture::run_command(&pane_id, command, Duration::from_secs(timeout)) {
+    let result = match capture::run_command(&pane_id, info.name.as_deref(), command, Duration::from_secs(timeout)) {
         Ok(r) => r,
         Err(e) => tcb_core::output::print_error(&e.to_string()),
     };

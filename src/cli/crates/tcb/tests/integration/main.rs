@@ -6,3 +6,5 @@ mod test_registration_gate;
 mod test_run;
 mod test_send;
 mod test_shell_init;
+mod test_start;
+mod test_async;
