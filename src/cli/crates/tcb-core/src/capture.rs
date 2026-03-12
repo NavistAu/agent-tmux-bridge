@@ -1,5 +1,7 @@
 use crate::error::{Result, TcbError};
+use crate::handle::Handle;
 use crate::tmux;
+use std::path::Path;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 const TCB_MODE_OPTION: &str = "@tcb_mode";
@@ -261,6 +263,97 @@ fn extract_between_markers(content: &str, start_marker: &str, end_marker: &str) 
             (cleaned, None)
         }
     }
+}
+
+/// Start a command asynchronously. Returns a handle for tracking.
+pub fn start_command(pane_id: &str, pane_name: Option<&str>, cmd: &str) -> Result<Handle> {
+    let mode = detect_mode(pane_id)?;
+    match mode {
+        CaptureMode::ShellIntegration => start_shell_integration(pane_id, pane_name, cmd),
+        _ => start_pipe_pane(pane_id, pane_name, cmd),
+    }
+}
+
+/// Timestamp as epoch seconds string (for Handle.started_at).
+fn timestamp_now() -> String {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap()
+        .as_secs_f64()
+        .to_string()
+}
+
+/// Start a command using shell integration — send __tcb_exec, return immediately.
+fn start_shell_integration(pane_id: &str, pane_name: Option<&str>, cmd: &str) -> Result<Handle> {
+    let seq = generate_seq_id();
+    let outfile = format!("/tmp/tcb-out-{seq}");
+    let rcfile = format!("{outfile}.rc");
+    let channel = format!("tcb-{seq}");
+
+    let escaped_cmd = escape_single_quotes(cmd);
+    let exec_line = format!("__tcb_exec '{seq}' '{escaped_cmd}'");
+    tmux::send_keys(pane_id, &exec_line, true)?;
+    tmux::send_enter(pane_id)?;
+
+    let handle = Handle {
+        id: seq.clone(),
+        pane_id: pane_id.to_string(),
+        pane_name: pane_name.map(|s| s.to_string()),
+        command: cmd.to_string(),
+        mode: "shell-integration".to_string(),
+        seq_id: seq,
+        status: "running".to_string(),
+        started_at: timestamp_now(),
+        output_file: outfile,
+        rc_file: Some(rcfile),
+        pipe_file: None,
+        start_marker: None,
+        end_marker: None,
+        channel: Some(channel),
+        exit_code: None,
+        output: None,
+        elapsed: None,
+    };
+    handle.save()?;
+    Ok(handle)
+}
+
+/// Start a command using pipe-pane fallback — start pipe-pane, send markers, return immediately.
+fn start_pipe_pane(pane_id: &str, pane_name: Option<&str>, cmd: &str) -> Result<Handle> {
+    let seq = generate_seq_id();
+    let pipe_file = format!("/tmp/tcb-pipe-{seq}");
+    let start_marker = format!("{MARKER_PREFIX}S_{seq}");
+    let end_marker = format!("{MARKER_PREFIX}E_{seq}");
+
+    tmux::pipe_pane_start(pane_id, &pipe_file)?;
+
+    let wrapped = format!(
+        "echo {start_marker}; {{ {cmd}; }}; echo {end_marker}:$?"
+    );
+    tmux::send_keys(pane_id, &wrapped, true)?;
+    tmux::send_enter(pane_id)?;
+
+    let handle = Handle {
+        id: seq.clone(),
+        pane_id: pane_id.to_string(),
+        pane_name: pane_name.map(|s| s.to_string()),
+        command: cmd.to_string(),
+        mode: "pipe-pane".to_string(),
+        seq_id: seq,
+        status: "running".to_string(),
+        started_at: timestamp_now(),
+        output_file: String::new(),
+        rc_file: None,
+        pipe_file: Some(pipe_file),
+        start_marker: Some(start_marker),
+        end_marker: Some(end_marker),
+        channel: None,
+        exit_code: None,
+        output: None,
+        elapsed: None,
+    };
+    handle.save()?;
+    Ok(handle)
 }
 
 #[cfg(test)]
