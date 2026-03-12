@@ -23,6 +23,9 @@ pub enum TcbError {
     #[error("capture failed: {0}")]
     CaptureError(String),
 
+    #[error("handle '{0}' not found")]
+    HandleNotFound(String),
+
     #[error("tmux command failed: {0}")]
     TmuxCommand(String),
 
