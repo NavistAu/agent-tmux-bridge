@@ -84,6 +84,37 @@ pub struct RunResponse {
     pub mode: String,
 }
 
+/// Response from `tcb start`.
+#[derive(Debug, Serialize)]
+pub struct StartResponse {
+    pub handle: String,
+    pub status: String,
+    pub pane: PaneInfo,
+    pub command: String,
+    pub mode: String,
+}
+
+/// Response from `tcb poll`.
+#[derive(Debug, Serialize)]
+pub struct PollResponse {
+    pub handle: String,
+    pub status: String,
+    pub exit_code: Option<i32>,
+    pub output: Option<String>,
+    pub lines: Option<usize>,
+    pub elapsed: Option<String>,
+    pub mode: String,
+}
+
+/// Response from `tcb cancel`.
+#[derive(Debug, Serialize)]
+pub struct CancelResponse {
+    pub handle: String,
+    pub status: String,
+    pub output: Option<String>,
+    pub elapsed: Option<String>,
+}
+
 /// Generic error response for JSON output.
 #[derive(Debug, Serialize)]
 pub struct ErrorResponse {
