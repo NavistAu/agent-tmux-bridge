@@ -461,6 +461,166 @@ fn collect_partial_output(handle: &mut Handle) {
     }
 }
 
+/// Block until an async command completes (or timeout).
+pub fn await_handle(handle: &mut Handle, timeout: Duration) -> Result<()> {
+    if handle.status != "running" {
+        return Ok(());
+    }
+
+    match handle.mode.as_str() {
+        "shell-integration" => await_shell_integration_handle(handle, timeout),
+        "pipe-pane" => await_pipe_pane_handle(handle, timeout),
+        _ => Err(TcbError::CaptureError("unknown capture mode in handle".to_string())),
+    }
+}
+
+/// Await shell-integration: use tmux wait-for with rc-file safety checks for the
+/// start->await race condition (signal sent before wait-for is registered).
+fn await_shell_integration_handle(handle: &mut Handle, timeout: Duration) -> Result<()> {
+    let rcfile = handle.rc_file.as_ref()
+        .ok_or_else(|| TcbError::CaptureError("no rc_file in handle".to_string()))?
+        .clone();
+    let channel = handle.channel.as_ref()
+        .ok_or_else(|| TcbError::CaptureError("no channel in handle".to_string()))?
+        .clone();
+
+    // Quick check — command may have completed between start and await
+    if Path::new(&rcfile).exists() {
+        return complete_shell_integration_handle(handle);
+    }
+
+    // Spawn tmux wait-for and poll with rc-file safety checks.
+    let mut child = std::process::Command::new("tmux")
+        .args(["wait-for", &channel])
+        .spawn()
+        .map_err(TcbError::Io)?;
+
+    let start = Instant::now();
+    loop {
+        match child.try_wait().map_err(TcbError::Io)? {
+            Some(status) => {
+                if !status.success() {
+                    if Path::new(&rcfile).exists() {
+                        return complete_shell_integration_handle(handle);
+                    }
+                    return Err(TcbError::TmuxCommand("wait-for failed".to_string()));
+                }
+                return complete_shell_integration_handle(handle);
+            }
+            None => {
+                if Path::new(&rcfile).exists() {
+                    child.kill().ok();
+                    child.wait().ok();
+                    return complete_shell_integration_handle(handle);
+                }
+
+                if !tmux::pane_exists(&handle.pane_id)? {
+                    child.kill().ok();
+                    child.wait().ok();
+                    handle.status = "pane_dead".to_string();
+                    collect_partial_output(handle);
+                    handle.elapsed = Some(handle.compute_elapsed());
+                    handle.cleanup_files();
+                    handle.save()?;
+                    return Ok(());
+                }
+
+                if start.elapsed() > timeout {
+                    child.kill().ok();
+                    child.wait().ok();
+                    if Path::new(&rcfile).exists() {
+                        return complete_shell_integration_handle(handle);
+                    }
+                    return Err(TcbError::Timeout(timeout.as_secs()));
+                }
+                std::thread::sleep(Duration::from_millis(50));
+            }
+        }
+    }
+}
+
+/// Await pipe-pane: poll for end marker with adaptive backoff.
+fn await_pipe_pane_handle(handle: &mut Handle, timeout: Duration) -> Result<()> {
+    let pipe_file = handle.pipe_file.as_ref()
+        .ok_or_else(|| TcbError::CaptureError("no pipe_file in handle".to_string()))?
+        .clone();
+    let end_marker = handle.end_marker.as_ref()
+        .ok_or_else(|| TcbError::CaptureError("no end_marker in handle".to_string()))?
+        .clone();
+
+    let start = Instant::now();
+    let mut delay = Duration::from_millis(50);
+    let max_delay = Duration::from_secs(2);
+
+    loop {
+        if let Ok(content) = std::fs::read_to_string(&pipe_file) {
+            if content.contains(&end_marker) {
+                std::thread::sleep(Duration::from_millis(50));
+                let content = std::fs::read_to_string(&pipe_file)
+                    .map_err(|e| TcbError::CaptureError(format!("read pipe file: {e}")))?;
+
+                tmux::pipe_pane_stop(&handle.pane_id).ok();
+
+                let start_marker = handle.start_marker.as_deref().unwrap_or("");
+                let (output, exit_code) = extract_between_markers(&content, start_marker, &end_marker);
+
+                handle.status = "completed".to_string();
+                handle.output = Some(output);
+                handle.exit_code = exit_code;
+                handle.elapsed = Some(handle.compute_elapsed());
+                handle.cleanup_files();
+                handle.save()?;
+                return Ok(());
+            }
+        }
+
+        if !tmux::pane_exists(&handle.pane_id)? {
+            tmux::pipe_pane_stop(&handle.pane_id).ok();
+            handle.status = "pane_dead".to_string();
+            collect_partial_output(handle);
+            handle.elapsed = Some(handle.compute_elapsed());
+            handle.cleanup_files();
+            handle.save()?;
+            return Ok(());
+        }
+
+        if start.elapsed() > timeout {
+            tmux::pipe_pane_stop(&handle.pane_id).ok();
+            handle.cleanup_files();
+            return Err(TcbError::Timeout(timeout.as_secs()));
+        }
+
+        std::thread::sleep(delay);
+        delay = (delay * 2).min(max_delay);
+    }
+}
+
+/// Cancel a running async command. Sends C-c to the pane, collects partial output.
+pub fn cancel_handle(handle: &mut Handle) -> Result<()> {
+    if handle.status != "running" {
+        return Ok(());
+    }
+
+    tmux::send_signal(&handle.pane_id, "C-c")?;
+    std::thread::sleep(Duration::from_millis(300));
+
+    if handle.mode == "pipe-pane" {
+        tmux::pipe_pane_stop(&handle.pane_id).ok();
+    }
+
+    if let Some(ref channel) = handle.channel {
+        let _ = tmux::tmux_cmd(&["wait-for", "-S", channel]);
+    }
+
+    collect_partial_output(handle);
+
+    handle.status = "cancelled".to_string();
+    handle.elapsed = Some(handle.compute_elapsed());
+    handle.cleanup_files();
+    handle.save()?;
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
