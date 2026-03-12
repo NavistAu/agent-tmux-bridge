@@ -27,6 +27,10 @@ Work alongside the user in their tmux sessions. Both sides see the same panes.
 | `tcb send <name> <text>` | Send text to a pane |
 | `tcb signal <name> <key>` | Send signal key (C-c, C-d, Escape) |
 | `tcb run <name> <cmd>` | Execute command and capture output (JSON) |
+| `tcb start <name> <cmd>` | Start command asynchronously, return handle |
+| `tcb poll <handle>` | Check async command status |
+| `tcb await <handle> [--timeout N]` | Block until async command completes |
+| `tcb cancel <handle>` | Cancel a running async command |
 | `tcb shell-init` | Output shell integration script for sourcing |
 
 All commands output JSON by default. Add `--plain` for human-readable text.
@@ -73,6 +77,29 @@ eval "$(tcb shell-init)"
 ```
 
 `tcb status` shows the active capture mode (`shell-integration`, `pipe-pane`, or `unknown`).
+
+### 3a. Async commands (long-running operations)
+
+For commands that may take a while, use the async model:
+
+```bash
+# Start — returns immediately with a handle
+tcb start infra "apt upgrade -y"
+
+# Poll — check status without blocking
+tcb poll <handle>
+
+# Await — block until completion (with timeout)
+tcb await <handle> --timeout 300
+
+# Cancel — interrupt a running command
+tcb cancel <handle>
+```
+
+Use `start` + `poll` for non-blocking monitoring. Use `start` + `await` when
+you want to wait for the result. `tcb run` is equivalent to `start` + `await`.
+
+Poll statuses: `running`, `completed`, `cancelled`, `pane_dead`.
 
 ### 4. Send text without capture
 
