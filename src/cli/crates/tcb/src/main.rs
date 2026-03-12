@@ -81,6 +81,27 @@ enum Commands {
         /// Codeword to remove
         name: String,
     },
+
+    /// Output shell integration script for sourcing
+    #[command(name = "shell-init")]
+    ShellInit {
+        /// Shell type (bash, zsh). Auto-detected from $SHELL if not specified.
+        #[arg(long)]
+        shell: Option<String>,
+    },
+
+    /// Execute a command in a pane and capture output
+    Run {
+        /// Pane codeword (or raw ID with --force)
+        target: String,
+
+        /// Command to execute
+        command: String,
+
+        /// Timeout in seconds
+        #[arg(long, default_value = "30")]
+        timeout: u64,
+    },
 }
 
 fn main() {
@@ -102,5 +123,11 @@ fn main() {
         }
         Commands::Mark { name, pane } => commands::mark::run_mark(&name, pane.as_deref()),
         Commands::Unmark { name } => commands::mark::run_unmark(&name),
+        Commands::ShellInit { shell } => commands::shell_init::run(shell.as_deref()),
+        Commands::Run {
+            target,
+            command,
+            timeout,
+        } => commands::run::run(&target, &command, timeout, cli.force, cli.plain),
     }
 }
