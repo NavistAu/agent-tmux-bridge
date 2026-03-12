@@ -40,14 +40,27 @@ pub fn detect_mode(pane_id: &str) -> Result<CaptureMode> {
     }
 }
 
-/// Run a command in a pane and capture output.
-/// Auto-detects mode, preferring shell-integration over pipe-pane fallback.
-pub fn run_command(pane_id: &str, cmd: &str, timeout: Duration) -> Result<RunResult> {
-    let mode = detect_mode(pane_id)?;
-    match mode {
-        CaptureMode::ShellIntegration => run_shell_integration(pane_id, cmd, timeout),
-        _ => run_pipe_pane(pane_id, cmd, timeout),
+/// Run a command in a pane and capture output (synchronous).
+/// Internally uses start_command + await_handle, then cleans up the handle.
+pub fn run_command(pane_id: &str, pane_name: Option<&str>, cmd: &str, timeout: Duration) -> Result<RunResult> {
+    let mut handle = start_command(pane_id, pane_name, cmd)?;
+    if let Err(e) = await_handle(&mut handle, timeout) {
+        handle.delete();
+        return Err(e);
     }
+
+    let result = RunResult {
+        output: handle.output.clone().unwrap_or_default(),
+        exit_code: handle.exit_code,
+        mode: if handle.mode == "shell-integration" {
+            CaptureMode::ShellIntegration
+        } else {
+            CaptureMode::PipePane
+        },
+    };
+
+    handle.delete();
+    Ok(result)
 }
 
 /// Generate a unique sequence ID for coordinating capture.
@@ -64,115 +77,8 @@ fn escape_single_quotes(s: &str) -> String {
     s.replace('\'', "'\\''")
 }
 
-/// Run a command using shell integration (__tcb_exec + tmux wait-for).
-fn run_shell_integration(pane_id: &str, cmd: &str, timeout: Duration) -> Result<RunResult> {
-    let seq = generate_seq_id();
-    let outfile = format!("/tmp/tcb-out-{seq}");
-    let rcfile = format!("{outfile}.rc");
-    let channel = format!("tcb-{seq}");
-
-    // Send __tcb_exec command to the pane
-    let escaped_cmd = escape_single_quotes(cmd);
-    let exec_line = format!("__tcb_exec '{seq}' '{escaped_cmd}'");
-    tmux::send_keys(pane_id, &exec_line, true)?;
-    tmux::send_enter(pane_id)?;
-
-    // Wait for completion (shell function signals via tmux wait-for)
-    if let Err(e) = tmux::wait_for(&channel, timeout) {
-        std::fs::remove_file(&outfile).ok();
-        std::fs::remove_file(&rcfile).ok();
-        return Err(e);
-    }
-
-    // Read output file
-    let output = std::fs::read_to_string(&outfile)
-        .map_err(|e| TcbError::CaptureError(format!("failed to read output file: {e}")))?;
-    let exit_code = std::fs::read_to_string(&rcfile)
-        .ok()
-        .and_then(|s| s.trim().parse::<i32>().ok());
-
-    // Cleanup temp files
-    std::fs::remove_file(&outfile).ok();
-    std::fs::remove_file(&rcfile).ok();
-
-    Ok(RunResult {
-        output,
-        exit_code,
-        mode: CaptureMode::ShellIntegration,
-    })
-}
-
 /// Marker prefix for pipe-pane capture boundaries.
 const MARKER_PREFIX: &str = "__TCB_";
-
-/// Run a command using pipe-pane fallback with text markers.
-fn run_pipe_pane(pane_id: &str, cmd: &str, timeout: Duration) -> Result<RunResult> {
-    let seq = generate_seq_id();
-    let pipe_file = format!("/tmp/tcb-pipe-{seq}");
-    let start_marker = format!("{MARKER_PREFIX}S_{seq}");
-    let end_marker = format!("{MARKER_PREFIX}E_{seq}");
-
-    // Enable pipe-pane to capture all pane output
-    tmux::pipe_pane_start(pane_id, &pipe_file)?;
-
-    // Send command wrapped with markers.
-    // The { cmd; } grouping preserves $? from the last command in cmd.
-    let wrapped = format!(
-        "echo {start_marker}; {{ {cmd}; }}; echo {end_marker}:$?"
-    );
-    tmux::send_keys(pane_id, &wrapped, true)?;
-    tmux::send_enter(pane_id)?;
-
-    // Poll for end marker with adaptive backoff
-    let content = match poll_for_marker(&pipe_file, &end_marker, timeout) {
-        Ok(c) => c,
-        Err(e) => {
-            tmux::pipe_pane_stop(pane_id).ok();
-            std::fs::remove_file(&pipe_file).ok();
-            return Err(e);
-        }
-    };
-
-    // Disable pipe-pane
-    tmux::pipe_pane_stop(pane_id)?;
-
-    // Extract output between markers
-    let (output, exit_code) = extract_between_markers(&content, &start_marker, &end_marker);
-
-    // Cleanup
-    std::fs::remove_file(&pipe_file).ok();
-
-    Ok(RunResult {
-        output,
-        exit_code,
-        mode: CaptureMode::PipePane,
-    })
-}
-
-/// Poll a file for a marker string with adaptive backoff (50ms -> 2s cap).
-fn poll_for_marker(file: &str, marker: &str, timeout: Duration) -> Result<String> {
-    let start = Instant::now();
-    let mut delay = Duration::from_millis(50);
-    let max_delay = Duration::from_secs(2);
-
-    loop {
-        if start.elapsed() > timeout {
-            return Err(TcbError::Timeout(timeout.as_secs()));
-        }
-
-        if let Ok(content) = std::fs::read_to_string(file) {
-            if content.contains(marker) {
-                // Brief pause to ensure the full marker line is flushed
-                std::thread::sleep(Duration::from_millis(50));
-                return std::fs::read_to_string(file)
-                    .map_err(|e| TcbError::CaptureError(format!("read pipe file: {e}")));
-            }
-        }
-
-        std::thread::sleep(delay);
-        delay = (delay * 2).min(max_delay);
-    }
-}
 
 /// Strip ANSI escape sequences and carriage returns from captured output.
 fn strip_ansi(s: &str) -> String {
