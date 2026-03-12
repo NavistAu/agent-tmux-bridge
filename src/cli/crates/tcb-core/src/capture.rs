@@ -356,6 +356,111 @@ fn start_pipe_pane(pane_id: &str, pane_name: Option<&str>, cmd: &str) -> Result<
     Ok(handle)
 }
 
+/// Check the status of an async command. Updates the handle in-place and on disk.
+pub fn poll_handle(handle: &mut Handle) -> Result<()> {
+    if handle.status != "running" {
+        return Ok(());
+    }
+
+    if !tmux::pane_exists(&handle.pane_id)? {
+        handle.status = "pane_dead".to_string();
+        collect_partial_output(handle);
+        handle.elapsed = Some(handle.compute_elapsed());
+        handle.cleanup_files();
+        handle.save()?;
+        return Ok(());
+    }
+
+    match handle.mode.as_str() {
+        "shell-integration" => poll_shell_integration(handle),
+        "pipe-pane" => poll_pipe_pane_handle(handle),
+        _ => Err(TcbError::CaptureError("unknown capture mode in handle".to_string())),
+    }
+}
+
+fn poll_shell_integration(handle: &mut Handle) -> Result<()> {
+    let rcfile = match handle.rc_file {
+        Some(ref f) => f.clone(),
+        None => return Err(TcbError::CaptureError("no rc_file in handle".to_string())),
+    };
+
+    if Path::new(&rcfile).exists() {
+        complete_shell_integration_handle(handle)?;
+    }
+    Ok(())
+}
+
+fn poll_pipe_pane_handle(handle: &mut Handle) -> Result<()> {
+    let pipe_file = match handle.pipe_file {
+        Some(ref f) => f.clone(),
+        None => return Err(TcbError::CaptureError("no pipe_file in handle".to_string())),
+    };
+    let end_marker = match handle.end_marker {
+        Some(ref m) => m.clone(),
+        None => return Err(TcbError::CaptureError("no end_marker in handle".to_string())),
+    };
+
+    if let Ok(content) = std::fs::read_to_string(&pipe_file) {
+        if content.contains(&end_marker) {
+            std::thread::sleep(Duration::from_millis(50));
+            let content = std::fs::read_to_string(&pipe_file)
+                .map_err(|e| TcbError::CaptureError(format!("read pipe file: {e}")))?;
+
+            tmux::pipe_pane_stop(&handle.pane_id).ok();
+
+            let start_marker = handle.start_marker.as_deref().unwrap_or("");
+            let (output, exit_code) = extract_between_markers(&content, start_marker, &end_marker);
+
+            handle.status = "completed".to_string();
+            handle.output = Some(output);
+            handle.exit_code = exit_code;
+            handle.elapsed = Some(handle.compute_elapsed());
+            handle.cleanup_files();
+            handle.save()?;
+        }
+    }
+    Ok(())
+}
+
+fn complete_shell_integration_handle(handle: &mut Handle) -> Result<()> {
+    let output = std::fs::read_to_string(&handle.output_file)
+        .map_err(|e| TcbError::CaptureError(format!("failed to read output file: {e}")))?;
+    let exit_code = handle.rc_file.as_ref()
+        .and_then(|f| std::fs::read_to_string(f).ok())
+        .and_then(|s| s.trim().parse::<i32>().ok());
+
+    handle.status = "completed".to_string();
+    handle.output = Some(output);
+    handle.exit_code = exit_code;
+    handle.elapsed = Some(handle.compute_elapsed());
+    handle.cleanup_files();
+    handle.save()?;
+    Ok(())
+}
+
+fn collect_partial_output(handle: &mut Handle) {
+    match handle.mode.as_str() {
+        "shell-integration" => {
+            handle.output = std::fs::read_to_string(&handle.output_file).ok();
+            handle.exit_code = handle.rc_file.as_ref()
+                .and_then(|f| std::fs::read_to_string(f).ok())
+                .and_then(|s| s.trim().parse().ok());
+        }
+        "pipe-pane" => {
+            if let (Some(pf), Some(sm), Some(em)) =
+                (&handle.pipe_file, &handle.start_marker, &handle.end_marker)
+            {
+                if let Ok(content) = std::fs::read_to_string(pf) {
+                    let (output, exit_code) = extract_between_markers(&content, sm, em);
+                    handle.output = Some(output);
+                    handle.exit_code = exit_code;
+                }
+            }
+        }
+        _ => {}
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
