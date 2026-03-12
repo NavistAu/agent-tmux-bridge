@@ -90,6 +90,35 @@ enum Commands {
         shell: Option<String>,
     },
 
+    /// Start a command asynchronously, return a handle
+    Start {
+        /// Pane codeword (or raw ID with --force)
+        target: String,
+        /// Command to execute
+        command: String,
+    },
+
+    /// Check status of an async command
+    Poll {
+        /// Handle ID from tcb start
+        handle: String,
+    },
+
+    /// Block until an async command completes
+    Await {
+        /// Handle ID from tcb start
+        handle: String,
+        /// Timeout in seconds
+        #[arg(long, default_value = "30")]
+        timeout: u64,
+    },
+
+    /// Cancel a running async command
+    Cancel {
+        /// Handle ID from tcb start
+        handle: String,
+    },
+
     /// Execute a command in a pane and capture output
     Run {
         /// Pane codeword (or raw ID with --force)
@@ -124,6 +153,12 @@ fn main() {
         Commands::Mark { name, pane } => commands::mark::run_mark(&name, pane.as_deref()),
         Commands::Unmark { name } => commands::mark::run_unmark(&name),
         Commands::ShellInit { shell } => commands::shell_init::run(shell.as_deref()),
+        Commands::Start { target, command } => {
+            commands::start::run(&target, &command, cli.force, cli.plain)
+        }
+        Commands::Poll { handle } => commands::poll::run(&handle, cli.plain),
+        Commands::Await { handle, timeout } => commands::await_cmd::run(&handle, timeout, cli.plain),
+        Commands::Cancel { handle } => commands::cancel::run(&handle, cli.plain),
         Commands::Run {
             target,
             command,
