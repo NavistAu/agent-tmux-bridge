@@ -26,6 +26,9 @@ pub enum TcbError {
     #[error("handle '{0}' not found")]
     HandleNotFound(String),
 
+    #[error("vault error: {0}")]
+    VaultError(String),
+
     #[error("tmux command failed: {0}")]
     TmuxCommand(String),
 
