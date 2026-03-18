@@ -16,10 +16,11 @@ pub fn run(target: &str, command: &str, timeout: u64, force: bool, plain: bool) 
     };
 
     let elapsed = format!("{:.1}s", start.elapsed().as_secs_f64());
-    let line_count = result.output.lines().count();
+    let (output, redacted_count) = capture::redact_output(&result.output);
+    let line_count = output.lines().count();
 
     if plain {
-        print!("{}", result.output);
+        print!("{}", output);
         if let Some(rc) = result.exit_code {
             eprintln!("[exit {}]", rc);
         }
@@ -28,10 +29,10 @@ pub fn run(target: &str, command: &str, timeout: u64, force: bool, plain: bool) 
             status: "completed".to_string(),
             exit_code: result.exit_code,
             pane: info,
-            output: result.output,
+            output,
             lines: line_count,
             truncated: false,
-            redacted: 0,
+            redacted: redacted_count,
             elapsed,
             mode: result.mode.as_str().to_string(),
         });

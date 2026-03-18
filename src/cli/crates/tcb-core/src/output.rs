@@ -102,6 +102,7 @@ pub struct PollResponse {
     pub exit_code: Option<i32>,
     pub output: Option<String>,
     pub lines: Option<usize>,
+    pub redacted: u32,
     pub elapsed: Option<String>,
     pub mode: String,
 }
