@@ -8,3 +8,4 @@ mod test_send;
 mod test_shell_init;
 mod test_start;
 mod test_async;
+mod test_vault;
