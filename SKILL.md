@@ -32,6 +32,12 @@ Work alongside the user in their tmux sessions. Both sides see the same panes.
 | `tcb await <handle> [--timeout N]` | Block until async command completes |
 | `tcb cancel <handle>` | Cancel a running async command |
 | `tcb shell-init` | Output shell integration script for sourcing |
+| `tcb vault store <name> --pane <panes> [--ttl T]` | Store secret from stdin |
+| `tcb vault capture <name> --pane <pane> [--prompt "text"] [--ttl T]` | Prompt user for credential |
+| `tcb vault send <name> <pane>` | Pipe stored secret to pane |
+| `tcb vault list` | Show secret names and metadata (never values) |
+| `tcb vault purge <name>` | Delete a secret |
+| `tcb vault purge --all` | Delete all secrets |
 
 All commands output JSON by default. Add `--plain` for human-readable text.
 
@@ -41,6 +47,8 @@ All commands output JSON by default. Add `--plain` for human-readable text.
 2. **Never send `exit`, `logout`, or Ctrl+D** unless the user explicitly asks.
 3. **Always use codewords**, never raw pane IDs. Use `tcb list` to discover panes, ask the user to `tcb mark` the pane they want you to use.
 4. **Use the Agent tool for multi-step tmux workflows.** The subagent owns the interaction and returns a summary. This keeps the main context clean.
+5. **Use `tcb vault send` for password prompts** — never type secrets as literal text via `tcb send`.
+6. **Use `tcb vault capture` to request credentials** from the user. Never ask the user to type a password where it would be visible.
 
 ## Workflow
 
@@ -113,4 +121,38 @@ tcb read infra --lines 30
 ```bash
 tcb signal infra C-c    # interrupt
 tcb signal infra Escape  # escape key
+```
+
+### 6. Managing secrets
+
+Store a secret for use in panes:
+```bash
+echo "password123" | tcb vault store db-pw --pane infra --ttl 1h
+```
+
+Prompt the user to enter a credential (echo disabled):
+```bash
+tcb vault capture become-pw --pane infra --prompt "Enter sudo password:"
+```
+
+Send a stored secret to a pane (e.g. at a password prompt):
+```bash
+tcb vault send become-pw infra
+```
+
+Check what secrets are available:
+```bash
+tcb vault list
+```
+
+Secrets are automatically redacted from command output:
+```bash
+tcb run infra "echo password123"
+# Output shows: [REDACTED:db-pw]
+```
+
+Clean up when done:
+```bash
+tcb vault purge db-pw
+tcb vault purge --all
 ```
