@@ -173,7 +173,12 @@ async fn handle_request(
             }
 
             // 2. Send shell command to disable echo, read input, re-enable echo, write to temp file
-            let capture_file = format!("/tmp/tcb-capture-{}", name);
+            let random_suffix: u64 = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos() as u64
+                ^ std::process::id() as u64;
+            let capture_file = format!("/tmp/tcb-capture-{:x}", random_suffix);
             let shell_cmd = format!(
                 "stty -echo; read -r __tcb_val; stty echo; printf '%s' \"$__tcb_val\" > {}; unset __tcb_val\n",
                 shell_escape(&capture_file)

@@ -15,6 +15,9 @@ pub fn parse_ttl(s: &str) -> Result<u64, String> {
 
     // Plain number = seconds
     if let Ok(n) = s.parse::<u64>() {
+        if n == 0 {
+            return Err("TTL must be greater than zero".into());
+        }
         return Ok(n);
     }
 
@@ -283,7 +286,7 @@ mod tests {
     #[test]
     fn test_parse_ttl_plain_seconds() {
         assert_eq!(parse_ttl("3600").unwrap(), 3600);
-        assert_eq!(parse_ttl("0").unwrap(), 0);
+        assert!(parse_ttl("0").is_err());
         assert_eq!(parse_ttl("1").unwrap(), 1);
     }
 
