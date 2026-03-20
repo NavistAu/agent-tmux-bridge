@@ -3,6 +3,7 @@ resolver = "2"
 members = [
     "crates/tcb",
     "crates/tcb-core",
+    "crates/tcb-vault",
 ]
 
 [workspace.package]

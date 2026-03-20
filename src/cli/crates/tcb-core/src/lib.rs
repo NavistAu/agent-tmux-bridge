@@ -4,3 +4,4 @@ pub mod handle;
 pub mod output;
 pub mod pane;
 pub mod tmux;
+pub mod vault;

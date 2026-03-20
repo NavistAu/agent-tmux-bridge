@@ -11,3 +11,4 @@ pub mod shell_init;
 pub mod signal;
 pub mod start;
 pub mod status;
+pub mod vault;

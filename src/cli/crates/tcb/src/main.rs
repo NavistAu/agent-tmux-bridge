@@ -119,6 +119,12 @@ enum Commands {
         handle: String,
     },
 
+    /// Manage secrets via the vault daemon
+    Vault {
+        #[command(subcommand)]
+        action: VaultAction,
+    },
+
     /// Execute a command in a pane and capture output
     Run {
         /// Pane codeword (or raw ID with --force)
@@ -130,6 +136,52 @@ enum Commands {
         /// Timeout in seconds
         #[arg(long, default_value = "30")]
         timeout: u64,
+    },
+}
+
+#[derive(clap::Subcommand)]
+enum VaultAction {
+    /// Store a secret from stdin
+    Store {
+        /// Secret name
+        name: String,
+        /// Associated pane codewords
+        #[arg(long, required = true, num_args = 1..)]
+        pane: Vec<String>,
+        /// Time-to-live (e.g. "1h", "30m", "3600")
+        #[arg(long)]
+        ttl: Option<String>,
+    },
+    /// Capture a credential from the user via a pane prompt
+    Capture {
+        /// Secret name
+        name: String,
+        /// Pane to prompt in
+        #[arg(long)]
+        pane: String,
+        /// Prompt text to show the user
+        #[arg(long, default_value = "Enter secret:")]
+        prompt: String,
+        /// Time-to-live
+        #[arg(long)]
+        ttl: Option<String>,
+    },
+    /// Send a stored secret to a pane
+    Send {
+        /// Secret name
+        name: String,
+        /// Target pane codeword
+        pane: String,
+    },
+    /// List stored secrets (names and metadata only)
+    List,
+    /// Delete a secret or all secrets
+    Purge {
+        /// Secret name to purge (omit for --all)
+        name: Option<String>,
+        /// Purge all secrets
+        #[arg(long)]
+        all: bool,
     },
 }
 
@@ -159,6 +211,31 @@ fn main() {
         Commands::Poll { handle } => commands::poll::run(&handle, cli.plain),
         Commands::Await { handle, timeout } => commands::await_cmd::run(&handle, timeout, cli.plain),
         Commands::Cancel { handle } => commands::cancel::run(&handle, cli.plain),
+        Commands::Vault { action } => match action {
+            VaultAction::Store { name, pane, ttl } => {
+                commands::vault::run_store(&name, &pane, ttl.as_deref(), cli.plain)
+            }
+            VaultAction::Capture {
+                name,
+                pane,
+                prompt,
+                ttl,
+            } => commands::vault::run_capture(
+                &name,
+                &pane,
+                &prompt,
+                ttl.as_deref(),
+                cli.force,
+                cli.plain,
+            ),
+            VaultAction::Send { name, pane } => {
+                commands::vault::run_send(&name, &pane, cli.force, cli.plain)
+            }
+            VaultAction::List => commands::vault::run_list(cli.plain),
+            VaultAction::Purge { name, all } => {
+                commands::vault::run_purge(name.as_deref(), all, cli.plain)
+            }
+        },
         Commands::Run {
             target,
             command,

@@ -14,7 +14,8 @@ pub fn run(handle_id: &str, timeout: u64, plain: bool) {
         tcb_core::output::print_error(&e.to_string());
     }
 
-    let output = handle.output.unwrap_or_default();
+    let raw_output = handle.output.unwrap_or_default();
+    let (output, redacted_count) = capture::redact_output(&raw_output);
     let line_count = output.lines().count();
 
     if plain {
@@ -42,7 +43,7 @@ pub fn run(handle_id: &str, timeout: u64, plain: bool) {
             output,
             lines: line_count,
             truncated: false,
-            redacted: 0,
+            redacted: redacted_count,
             elapsed: handle.elapsed.unwrap_or_default(),
             mode: handle.mode,
         });

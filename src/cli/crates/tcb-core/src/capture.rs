@@ -527,6 +527,17 @@ pub fn cancel_handle(handle: &mut Handle) -> Result<()> {
     Ok(())
 }
 
+/// Apply deterministic redaction via the vault daemon.
+/// If the vault is not running, returns the text unmodified with count=0.
+pub fn redact_output(text: &str) -> (String, u32) {
+    match crate::vault::VaultClient::connect() {
+        Ok(mut client) => {
+            client.redact(text.to_string()).unwrap_or_else(|_| (text.to_string(), 0))
+        }
+        Err(_) => (text.to_string(), 0),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
