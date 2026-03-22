@@ -1,6 +1,6 @@
 FROM tcb-test-base
 USER root
-RUN apt-get update && apt-get install -y --no-install-recommends zsh git \
+RUN apt-get update && apt-get install -y --no-install-recommends zsh git curl \
     && rm -rf /var/lib/apt/lists/*
 USER probeuser
 RUN git clone --depth=1 https://github.com/romkatv/powerlevel10k.git ~/powerlevel10k
