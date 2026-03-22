@@ -1,0 +1,28 @@
+FROM ubuntu:24.04
+
+RUN apt-get update && apt-get install -y --no-install-recommends \
+    tmux \
+    jq \
+    xxd \
+    bc \
+    diffutils \
+    coreutils \
+    ca-certificates \
+    && rm -rf /var/lib/apt/lists/*
+
+# Create a non-root user for probes
+RUN useradd -m -s /bin/bash probeuser
+USER probeuser
+WORKDIR /home/probeuser
+
+# Copy probe harness
+COPY --chown=probeuser:probeuser probe/harness.sh /opt/probe/harness.sh
+
+# tmux needs a terminal
+ENV TERM=xterm-256color
+
+# Entry point: start tmux server, run the probe script passed as argument
+COPY --chown=probeuser:probeuser entrypoint.sh /opt/probe/entrypoint.sh
+RUN chmod +x /opt/probe/entrypoint.sh
+
+ENTRYPOINT ["/opt/probe/entrypoint.sh"]
