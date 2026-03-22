@@ -1,8 +1,16 @@
 use aho_corasick::AhoCorasick;
+use regex::RegexBuilder;
 use regex::Regex;
 
 use super::entropy::shannon_entropy;
 use super::rules::Rule;
+
+/// Compile a regex pattern with a raised size limit for complex gitleaks rules.
+fn compile_regex(pattern: &str) -> Result<Regex, regex::Error> {
+    RegexBuilder::new(pattern)
+        .size_limit(50 * 1024 * 1024) // 50MB — some gitleaks patterns with wide quantifiers need this
+        .build()
+}
 
 /// A match found by heuristic scanning.
 #[derive(Debug, Clone, PartialEq)]
@@ -47,7 +55,7 @@ impl HeuristicScanner {
         let compiled: Vec<CompiledRule> = rules
             .iter()
             .filter_map(|rule| {
-                let regex = match Regex::new(&rule.regex) {
+                let regex = match compile_regex(&rule.regex) {
                     Ok(r) => r,
                     Err(e) => {
                         eprintln!(
