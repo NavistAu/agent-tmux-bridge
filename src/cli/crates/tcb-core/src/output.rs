@@ -71,6 +71,14 @@ pub struct MarkResponse {
     pub shell_init: bool,
 }
 
+/// Response from `tcb init` / `tcb uninit`.
+#[derive(Debug, Serialize)]
+pub struct InitResponse {
+    pub status: String,
+    pub pane_id: String,
+    pub mode: String,
+}
+
 /// Response from `tcb run`.
 #[derive(Debug, Serialize)]
 pub struct RunResponse {

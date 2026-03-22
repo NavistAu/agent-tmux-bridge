@@ -86,6 +86,18 @@ enum Commands {
         name: Option<String>,
     },
 
+    /// Source shell integration in a pane (enables clean output capture)
+    Init {
+        /// Pane codeword or raw ID (defaults to current pane)
+        target: Option<String>,
+    },
+
+    /// Remove shell integration from a pane
+    Uninit {
+        /// Pane codeword or raw ID (defaults to current pane)
+        target: Option<String>,
+    },
+
     /// Output shell integration script for sourcing
     #[command(name = "shell-init")]
     ShellInit {
@@ -214,6 +226,8 @@ fn main() {
         }
         Commands::Mark { name, pane } => commands::mark::run_mark(&name, pane.as_deref()),
         Commands::Unmark { name } => commands::mark::run_unmark(name.as_deref()),
+        Commands::Init { target } => commands::init::run_init(target.as_deref()),
+        Commands::Uninit { target } => commands::init::run_uninit(target.as_deref()),
         Commands::ShellInit { shell } => commands::shell_init::run(shell.as_deref()),
         Commands::Start { target, command } => {
             commands::start::run(&target, &command, cli.force, cli.plain)
