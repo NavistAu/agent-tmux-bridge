@@ -38,8 +38,28 @@ pub fn needs_init(pane_id: &str) -> bool {
     !matches!(detect_mode(pane_id), Ok(CaptureMode::ShellIntegration))
 }
 
-/// Spawn a detached background process that sends the init commands to the
-/// pane after our process exits. This keeps our stdout clean.
+/// Spawn a detached process that waits for our PID to exit, then sends
+/// tmux send-keys to the target pane.
+fn spawn_after_exit(pane_id: &str, text: &str) {
+    let pid = std::process::id();
+    let pane = shell_escape(pane_id);
+    let text = shell_escape(text);
+
+    let script = format!(
+        "while kill -0 {pid} 2>/dev/null; do :; done; \
+         tmux send-keys -t {pane} -l {text}; \
+         tmux send-keys -t {pane} Enter"
+    );
+
+    let _ = Command::new("sh")
+        .args(["-c", &script])
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn();
+}
+
+/// Set @tcb_mode and schedule the eval command to run after we exit.
 pub fn send_init(pane_id: &str) {
     let _ = tmux::set_pane_option(pane_id, "@tcb_mode", "shell-integration");
 
@@ -49,43 +69,16 @@ pub fn send_init(pane_id: &str) {
         tcb_bin.display()
     );
 
-    // Spawn detached: sleep briefly so our process exits first and the
-    // shell gets its prompt back, then send_keys types into a clean prompt.
-    let _ = Command::new("sh")
-        .args([
-            "-c",
-            &format!(
-                "sleep 0.1; tmux send-keys -t {} -l {} ; tmux send-keys -t {} Enter",
-                shell_escape(pane_id),
-                shell_escape(&eval_cmd),
-                shell_escape(pane_id),
-            ),
-        ])
-        .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .spawn();
+    spawn_after_exit(pane_id, &eval_cmd);
 }
 
-/// Spawn a detached background process that sends the uninit commands.
+/// Clear @tcb_mode and schedule the unset command to run after we exit.
 pub fn send_uninit(pane_id: &str) {
     let was_active = !needs_init(pane_id);
     let _ = tmux::unset_pane_option(pane_id, "@tcb_mode");
 
     if was_active {
-        let _ = Command::new("sh")
-            .args([
-                "-c",
-                &format!(
-                    "sleep 0.1; tmux send-keys -t {} -l ' unset -f __tcb_exec 2>/dev/null' ; tmux send-keys -t {} Enter",
-                    shell_escape(pane_id),
-                    shell_escape(pane_id),
-                ),
-            ])
-            .stdin(Stdio::null())
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .spawn();
+        spawn_after_exit(pane_id, " unset -f __tcb_exec 2>/dev/null");
     }
 }
 
