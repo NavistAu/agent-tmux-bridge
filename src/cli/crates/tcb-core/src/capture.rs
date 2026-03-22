@@ -553,9 +553,12 @@ pub fn redact_output(text: &str) -> (String, u32) {
 }
 
 /// Heuristic-only redaction using compiled-in gitleaks rules.
+/// Scanner is cached via LazyLock to avoid recompiling regexes on every call.
 fn heuristic_only_redact(text: &str) -> (String, u32) {
-    let scanner = crate::heuristic::HeuristicScanner::from_defaults();
-    scanner.redact(text)
+    use std::sync::LazyLock;
+    static SCANNER: LazyLock<crate::heuristic::HeuristicScanner> =
+        LazyLock::new(|| crate::heuristic::HeuristicScanner::from_defaults());
+    SCANNER.redact(text)
 }
 
 #[cfg(test)]
