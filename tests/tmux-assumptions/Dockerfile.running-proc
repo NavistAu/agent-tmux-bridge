@@ -1,0 +1,3 @@
+FROM tcb-test-base
+USER probeuser
+RUN echo "set-option -g default-command cat" > ~/.tmux.conf

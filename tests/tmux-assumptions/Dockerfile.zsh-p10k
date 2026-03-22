@@ -1,0 +1,10 @@
+FROM tcb-test-base
+USER root
+RUN apt-get update && apt-get install -y --no-install-recommends zsh git \
+    && rm -rf /var/lib/apt/lists/*
+USER probeuser
+RUN git clone --depth=1 https://github.com/romkatv/powerlevel10k.git ~/powerlevel10k
+RUN echo "set-option -g default-shell /usr/bin/zsh" > ~/.tmux.conf
+COPY --chown=probeuser:probeuser configs/p10k.zsh /home/probeuser/.p10k.zsh
+RUN echo 'source ~/powerlevel10k/powerlevel10k.zsh-theme' > ~/.zshrc \
+    && echo '[[ ! -f ~/.p10k.zsh ]] || source ~/.p10k.zsh' >> ~/.zshrc
