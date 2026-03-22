@@ -532,7 +532,9 @@ pub fn cancel_handle(handle: &mut Handle) -> Result<()> {
 pub fn redact_output(text: &str) -> (String, u32) {
     match crate::vault::VaultClient::connect() {
         Ok(mut client) => {
-            client.redact(text.to_string()).unwrap_or_else(|_| (text.to_string(), 0))
+            client.redact(text.to_string())
+                .map(|(text, count, _heuristic_count)| (text, count))
+                .unwrap_or_else(|_| (text.to_string(), 0))
         }
         Err(_) => (text.to_string(), 0),
     }

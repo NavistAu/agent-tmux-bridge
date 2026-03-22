@@ -135,10 +135,11 @@ async fn handle_request(
 
         Request::Redact { text } => {
             let s = store.lock().await;
-            let (redacted, count) = s.redact(&text);
+            let (redacted, det_count, heur_count) = s.redact_combined(&text);
             Response::ok_with(ResponseData::Redacted {
                 text: redacted,
-                count,
+                count: det_count,
+                heuristic_count: heur_count,
             })
         }
 

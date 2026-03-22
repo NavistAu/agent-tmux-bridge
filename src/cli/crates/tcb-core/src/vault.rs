@@ -60,7 +60,7 @@ enum Response {
 #[serde(untagged)]
 enum ResponseData {
     SecretList { secrets: Vec<SecretInfo> },
-    Redacted { text: String, count: u32 },
+    Redacted { text: String, count: u32, heuristic_count: u32 },
     Captured { name: String },
     SecretNames { names: Vec<String> },
 }
@@ -199,9 +199,13 @@ impl VaultClient {
         Ok(())
     }
 
-    pub fn redact(&mut self, text: String) -> Result<(String, u32)> {
+    pub fn redact(&mut self, text: String) -> Result<(String, u32, u32)> {
         match self.ok_response(&Request::Redact { text })? {
-            Some(ResponseData::Redacted { text, count }) => Ok((text, count)),
+            Some(ResponseData::Redacted {
+                text,
+                count,
+                heuristic_count,
+            }) => Ok((text, count, heuristic_count)),
             _ => Err(TcbError::VaultError(
                 "unexpected response from redact".into(),
             )),

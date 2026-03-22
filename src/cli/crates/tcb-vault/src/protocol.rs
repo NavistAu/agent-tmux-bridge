@@ -73,7 +73,7 @@ impl Response {
 #[serde(untagged)]
 pub enum ResponseData {
     SecretList { secrets: Vec<SecretInfo> },
-    Redacted { text: String, count: u32 },
+    Redacted { text: String, count: u32, heuristic_count: u32 },
     Captured { name: String },
     SecretNames { names: Vec<String> },
 }
@@ -133,6 +133,18 @@ mod tests {
     #[test]
     fn response_error_roundtrip() {
         let resp = Response::error("something went wrong");
+        let json = serde_json::to_string(&resp).unwrap();
+        let parsed: Response = serde_json::from_str(&json).unwrap();
+        assert_eq!(resp, parsed);
+    }
+
+    #[test]
+    fn response_redacted_roundtrip() {
+        let resp = Response::ok_with(ResponseData::Redacted {
+            text: "redacted output".into(),
+            count: 1,
+            heuristic_count: 2,
+        });
         let json = serde_json::to_string(&resp).unwrap();
         let parsed: Response = serde_json::from_str(&json).unwrap();
         assert_eq!(resp, parsed);
