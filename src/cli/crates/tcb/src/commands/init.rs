@@ -1,3 +1,4 @@
+use std::process::{Command, Stdio};
 use tcb_core::capture::{CaptureMode, detect_mode};
 use tcb_core::output::{print_json, InitResponse};
 use tcb_core::tmux;
@@ -37,43 +38,72 @@ pub fn needs_init(pane_id: &str) -> bool {
     !matches!(detect_mode(pane_id), Ok(CaptureMode::ShellIntegration))
 }
 
-/// Set @tcb_mode and send the eval command to define __tcb_exec.
-/// Call this AFTER printing any JSON output — the send_keys will be
-/// buffered by tmux and execute after our process exits.
+/// Spawn a detached background process that sends the init commands to the
+/// pane after our process exits. This keeps our stdout clean.
 pub fn send_init(pane_id: &str) {
     let _ = tmux::set_pane_option(pane_id, "@tcb_mode", "shell-integration");
+
     let tcb_bin = std::env::current_exe().unwrap_or_default();
-    let cmd = format!(
+    let eval_cmd = format!(
         " eval \"$({} shell-init)\" 2>/dev/null",
         tcb_bin.display()
     );
-    let _ = tmux::send_keys(pane_id, &cmd, true);
-    let _ = tmux::send_keys(pane_id, "Enter", false);
+
+    // Spawn detached: sleep briefly so our process exits first and the
+    // shell gets its prompt back, then send_keys types into a clean prompt.
+    let _ = Command::new("sh")
+        .args([
+            "-c",
+            &format!(
+                "sleep 0.1; tmux send-keys -t {} -l {} ; tmux send-keys -t {} Enter",
+                shell_escape(pane_id),
+                shell_escape(&eval_cmd),
+                shell_escape(pane_id),
+            ),
+        ])
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn();
 }
 
-/// Clear @tcb_mode and send unset command if shell-init was active.
-/// Call this AFTER printing any JSON output.
+/// Spawn a detached background process that sends the uninit commands.
 pub fn send_uninit(pane_id: &str) {
     let was_active = !needs_init(pane_id);
     let _ = tmux::unset_pane_option(pane_id, "@tcb_mode");
+
     if was_active {
-        let _ = tmux::send_keys(pane_id, " unset -f __tcb_exec 2>/dev/null", true);
-        let _ = tmux::send_keys(pane_id, "Enter", false);
+        let _ = Command::new("sh")
+            .args([
+                "-c",
+                &format!(
+                    "sleep 0.1; tmux send-keys -t {} -l ' unset -f __tcb_exec 2>/dev/null' ; tmux send-keys -t {} Enter",
+                    shell_escape(pane_id),
+                    shell_escape(pane_id),
+                ),
+            ])
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn();
     }
+}
+
+/// Escape a string for use as a shell argument.
+fn shell_escape(s: &str) -> String {
+    format!("'{}'", s.replace('\'', "'\\''"))
 }
 
 pub fn run_init(target: Option<&str>) {
     let pane_id = resolve_pane_id(target);
     let will_init = needs_init(&pane_id);
 
-    // Print JSON first — send_keys must come after all output
     print_json(&InitResponse {
         status: "initialized".to_string(),
         pane_id: pane_id.clone(),
         mode: "shell-integration".to_string(),
     });
 
-    // Now send the init command — tmux buffers it until we exit
     if will_init {
         send_init(&pane_id);
     }
@@ -82,13 +112,11 @@ pub fn run_init(target: Option<&str>) {
 pub fn run_uninit(target: Option<&str>) {
     let pane_id = resolve_pane_id(target);
 
-    // Print JSON first
     print_json(&InitResponse {
         status: "uninitialized".to_string(),
         pane_id: pane_id.clone(),
         mode: "unknown".to_string(),
     });
 
-    // Now send uninit — tmux buffers it until we exit
     send_uninit(&pane_id);
 }
