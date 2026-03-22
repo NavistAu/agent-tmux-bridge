@@ -1,4 +1,3 @@
-use tcb_core::capture::CaptureMode;
 use tcb_core::output::{print_json, MarkResponse};
 use tcb_core::pane;
 use tcb_core::tmux;
@@ -25,15 +24,20 @@ pub fn run_mark(name: &str, pane_id_arg: Option<&str>) {
         tcb_core::output::print_error(&e.to_string());
     }
 
-    // Auto-source shell integration if not already active
-    let mode = init::inject_shell_init(&pane_id);
+    let will_init = init::needs_init(&pane_id);
 
+    // Print JSON first — all output must come before send_keys
     print_json(&MarkResponse {
         status: "marked".to_string(),
         name: name.to_string(),
-        pane_id,
-        shell_init: mode == CaptureMode::ShellIntegration,
+        pane_id: pane_id.clone(),
+        shell_init: will_init,
     });
+
+    // Send init after JSON output — tmux buffers until we exit
+    if will_init {
+        init::send_init(&pane_id);
+    }
 }
 
 pub fn run_unmark(name: Option<&str>) {
@@ -47,17 +51,18 @@ pub fn run_unmark(name: Option<&str>) {
         tcb_core::output::print_error(&e.to_string());
     }
 
-    // Clean up shell integration
-    if !pane_id.is_empty() {
-        init::remove_shell_init(&pane_id);
-    }
-
+    // Print JSON first
     print_json(&MarkResponse {
         status: "unmarked".to_string(),
         name: codeword,
-        pane_id,
+        pane_id: pane_id.clone(),
         shell_init: false,
     });
+
+    // Clean up shell integration after JSON output
+    if !pane_id.is_empty() {
+        init::send_uninit(&pane_id);
+    }
 }
 
 /// Look up the codeword (@tcb_name) of the current pane via $TMUX_PANE.
