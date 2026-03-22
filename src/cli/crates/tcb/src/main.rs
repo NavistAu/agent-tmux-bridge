@@ -78,8 +78,8 @@ enum Commands {
 
     /// Unregister a pane
     Unmark {
-        /// Codeword to remove
-        name: String,
+        /// Codeword to remove (defaults to current pane if omitted)
+        name: Option<String>,
     },
 
     /// Output shell integration script for sourcing
@@ -203,7 +203,7 @@ fn main() {
             commands::signal::run(&target, &key, cli.force, cli.plain)
         }
         Commands::Mark { name, pane } => commands::mark::run_mark(&name, pane.as_deref()),
-        Commands::Unmark { name } => commands::mark::run_unmark(&name),
+        Commands::Unmark { name } => commands::mark::run_unmark(name.as_deref()),
         Commands::ShellInit { shell } => commands::shell_init::run(shell.as_deref()),
         Commands::Start { target, command } => {
             commands::start::run(&target, &command, cli.force, cli.plain)

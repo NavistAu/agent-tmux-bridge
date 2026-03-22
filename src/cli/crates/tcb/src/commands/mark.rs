@@ -54,17 +54,34 @@ fn inject_shell_init(pane_id: &str) -> CaptureMode {
     }
 }
 
-pub fn run_unmark(name: &str) {
-    if let Err(e) = pane::unmark_pane(name) {
+pub fn run_unmark(name: Option<&str>) {
+    let codeword = match name {
+        Some(n) => n.to_string(),
+        None => match current_pane_codeword() {
+            Some(cw) => cw,
+            None => tcb_core::output::print_error(
+                "no codeword given and current pane is not registered",
+            ),
+        },
+    };
+
+    if let Err(e) = pane::unmark_pane(&codeword) {
         tcb_core::output::print_error(&e.to_string());
     }
 
     print_json(&MarkResponse {
         status: "unmarked".to_string(),
-        name: name.to_string(),
+        name: codeword,
         pane_id: String::new(),
         shell_init: false,
     });
+}
+
+/// Look up the codeword (@tcb_name) of the current pane via $TMUX_PANE.
+fn current_pane_codeword() -> Option<String> {
+    let tmux_pane = std::env::var("TMUX_PANE").ok()?;
+    let pane_id = resolve_tmux_pane_env(&tmux_pane)?;
+    tmux::get_pane_option(&pane_id, "@tcb_name").ok().flatten()
 }
 
 /// Resolve $TMUX_PANE (%123) to session:window.pane format.
