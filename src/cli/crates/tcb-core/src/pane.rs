@@ -137,11 +137,15 @@ pub fn mark_pane(pane_id: &str, codeword: &str) -> Result<()> {
     Ok(())
 }
 
-/// Unregister a pane by codeword.
+/// Unregister a pane by codeword. Clears name, lock, and capture mode.
 pub fn unmark_pane(codeword: &str) -> Result<()> {
     let pane_id = resolve_codeword(codeword)?;
     tmux::unset_pane_option(&pane_id, TCB_NAME_OPTION)?;
     let _ = tmux::unset_pane_option(&pane_id, TCB_LOCK_OPTION);
+    let _ = tmux::unset_pane_option(&pane_id, "@tcb_mode");
+    // Undefine __tcb_exec in the shell so it doesn't linger
+    let _ = tmux::send_keys(&pane_id, " unset -f __tcb_exec 2>/dev/null", true);
+    let _ = tmux::send_keys(&pane_id, "Enter", false);
     Ok(())
 }
 
