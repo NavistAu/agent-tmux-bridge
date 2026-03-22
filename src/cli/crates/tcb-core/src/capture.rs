@@ -527,17 +527,35 @@ pub fn cancel_handle(handle: &mut Handle) -> Result<()> {
     Ok(())
 }
 
-/// Apply deterministic redaction via the vault daemon.
-/// If the vault is not running, returns the text unmodified with count=0.
+/// Apply redaction to captured output.
+/// When vault is running: deterministic (exact match) first, then heuristic (pattern + entropy).
+/// When vault is not running: heuristic-only fallback.
+/// Returns the redacted text and total count of replacements.
 pub fn redact_output(text: &str) -> (String, u32) {
+    // Try vault-based combined redaction first
     match crate::vault::VaultClient::connect() {
         Ok(mut client) => {
-            client.redact(text.to_string())
-                .map(|(text, count, _heuristic_count)| (text, count))
-                .unwrap_or_else(|_| (text.to_string(), 0))
+            match client.redact(text.to_string()) {
+                Ok((redacted, det_count, heur_count)) => {
+                    (redacted, det_count + heur_count)
+                }
+                Err(_) => {
+                    // Vault connection succeeded but redact failed — fall back to heuristic
+                    heuristic_only_redact(text)
+                }
+            }
         }
-        Err(_) => (text.to_string(), 0),
+        Err(_) => {
+            // No vault running — heuristic-only fallback
+            heuristic_only_redact(text)
+        }
     }
+}
+
+/// Heuristic-only redaction using compiled-in gitleaks rules.
+fn heuristic_only_redact(text: &str) -> (String, u32) {
+    let scanner = crate::heuristic::HeuristicScanner::from_defaults();
+    scanner.redact(text)
 }
 
 #[cfg(test)]
@@ -616,5 +634,19 @@ mod tests {
         assert_eq!(CaptureMode::ShellIntegration.as_str(), "shell-integration");
         assert_eq!(CaptureMode::PipePane.as_str(), "pipe-pane");
         assert_eq!(CaptureMode::Unknown.as_str(), "unknown");
+    }
+
+    #[test]
+    fn test_redact_output_heuristic_fallback() {
+        // When vault is not running, heuristic should still catch AWS keys
+        // (This test doesn't require a running vault)
+        let text = "key is AKIAIOSFODNN7EXAMPLE";
+        let (redacted, count) = redact_output(text);
+        // Heuristic should catch it even without vault
+        assert!(
+            !redacted.contains("AKIAIOSFODNN7EXAMPLE"),
+            "AWS key should be redacted even without vault"
+        );
+        assert!(count > 0);
     }
 }
