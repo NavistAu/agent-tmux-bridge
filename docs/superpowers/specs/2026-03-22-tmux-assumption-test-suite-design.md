@@ -11,14 +11,26 @@ These aren't edge cases — they're common real-world configurations. The curren
 
 We need a test suite that systematically maps how `send-keys` and pane reading actually behave across different environments, so we have ground truth to build on.
 
+## Purpose
+
+The test suite produces a **design reference for tcb**. The output is not test results to pass or fail against — it is the specification that tcb's architecture is built on.
+
+When making design decisions about tcb — how to send delimiters, how to detect command boundaries, how to read output reliably — the results of this suite are the authoritative source. For example:
+
+- **Delimiter strategy:** The suite tells us which characters and sequences survive `send-keys -l` intact across all environments, which ones survive in some but not others, and which ones are visible in `capture-pane` vs `pipe-pane` output. This directly determines what tcb can use as start/end markers.
+- **Environment-specific handling:** The suite tells us where behavior is universal (safe to rely on without detection) vs where it diverges (requires tcb to detect the environment and adapt).
+- **Read strategy:** The suite tells us whether `capture-pane` content is stable between reads, which environments rewrite scrollback, and what data `pipe-pane` provides that `capture-pane` doesn't — informing whether tcb should use one, the other, or both.
+
+The matrix and discovery reports should be structured so that a developer (or an LLM) can look up: "I need to send an invisible marker to a pane — what are my options?" and get a concrete, tested answer.
+
 ## Approach
 
 **Layered: Shell Probes + Rust Assertions**
 
-1. **Probe layer (shell):** Docker-based test environments, shell script probes that exercise send-keys / capture-pane / pipe-pane, structured JSON output recording what actually happened.
-2. **Assertion layer (Rust):** Integration tests that read probe results and assert on behaviors we've promoted to guarantees. Lives alongside existing `tests/integration/` tests. Comes later, after the probe layer has mapped the territory.
+1. **Probe layer (shell):** Docker-based test environments, shell script probes that exercise send-keys / capture-pane / pipe-pane, structured JSON output recording what actually happened. Produces the design reference documents.
+2. **Assertion layer (Rust):** Integration tests that assert on behaviors we've promoted to guarantees — things tcb's code relies on that must not regress. Lives alongside existing `tests/integration/` tests. Comes later, after the probe layer has mapped the territory.
 
-The probe layer is the priority. It produces ground truth documentation backed by executable tests.
+The probe layer is the priority. It produces the ground truth that tcb's design and implementation decisions are based on.
 
 ## Environment Matrix
 
@@ -283,8 +295,14 @@ tests/
 
 ## What This Gives Us
 
-1. **Ground truth** — we know exactly how send-keys and capture-pane behave in every environment we care about, backed by test data, not assumptions
+1. **Design reference** — when building or modifying tcb features (delimiter markers, output extraction, command detection), the suite results are the spec. Design decisions cite specific probe results, not assumptions.
 2. **Reviewable coverage** — anyone can read the probe list and ask "are we missing a case?" and add it
-3. **Regression detection** — re-run after tmux upgrades, shell updates, or config changes and diff against previous results
-4. **Bug report tooling** — users mount their `$HOME` and run the suite, send us the results, and we can see exactly where their environment diverges from our assumptions
-5. **Architecture foundation** — tcb's send/read code can be designed around documented, tested behaviors instead of guesses
+3. **Regression detection** — re-run after tmux upgrades, shell updates, or config changes and see if the ground rules changed
+4. **Bug report tooling** — users mount their `$HOME` and run the suite, send us the results, and we can see exactly where their environment diverges
+5. **Design questions the suite answers:**
+   - What bytes/sequences can I send to any pane and expect them to arrive intact?
+   - What bytes/sequences survive in `capture-pane` output? In `pipe-pane` output?
+   - Can I use non-printing characters as invisible delimiters? Which ones, in which environments?
+   - Is `capture-pane` content stable between reads? Where isn't it?
+   - How long does content take to stabilize after a command?
+   - Where does `pane_current_command` work for completion detection, and where doesn't it?
