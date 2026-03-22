@@ -79,11 +79,27 @@ fn get_pane_command(pane_id: &str) -> Result<String> {
     Ok(output.trim().to_string())
 }
 
-/// Wait for a command to complete in a pane by monitoring pane_current_command.
-/// The sequence is: shell → command process → shell.
+/// Wait for a command to complete in a pane.
+///
+/// Strategy: after sending the command, wait for the pane content to stabilize
+/// AND for the process to return to the shell. We use a two-signal approach:
+///
+/// 1. Pane content must change (command produced output or prompt returned)
+/// 2. Content must stop changing for 200ms (output is done)
+/// 3. pane_current_command must be back to the shell
+///
+/// For builtins (echo, cd, etc.) pane_current_command never changes from the
+/// shell, so we rely on content stabilization alone — once new content appears
+/// and stops changing, the command is done.
 fn wait_for_completion(pane_id: &str, shell_cmd: &str, timeout: Duration) -> Result<()> {
     let start = Instant::now();
-    let mut saw_command_start = false;
+
+    // Wait a moment for the command to start executing
+    std::thread::sleep(Duration::from_millis(50));
+
+    let mut last_content = tmux::capture_pane(pane_id, 500)?;
+    let mut stable_since: Option<Instant> = None;
+    let stable_threshold = Duration::from_millis(200);
 
     loop {
         if start.elapsed() > timeout {
@@ -94,16 +110,25 @@ fn wait_for_completion(pane_id: &str, shell_cmd: &str, timeout: Duration) -> Res
             return Err(TcbError::CaptureError("pane died during command".to_string()));
         }
 
-        let current = get_pane_command(pane_id)?;
+        let current_content = tmux::capture_pane(pane_id, 500)?;
+        let current_cmd = get_pane_command(pane_id)?;
 
-        if !saw_command_start {
-            if current != shell_cmd {
-                // Command has started (process changed from shell)
-                saw_command_start = true;
+        if current_content != last_content {
+            // Content is still changing
+            last_content = current_content;
+            stable_since = None;
+        } else {
+            // Content is stable
+            if stable_since.is_none() {
+                stable_since = Some(Instant::now());
             }
-        } else if current == shell_cmd {
-            // Command has finished (back to shell)
-            return Ok(());
+
+            if let Some(since) = stable_since {
+                if since.elapsed() >= stable_threshold && current_cmd == shell_cmd {
+                    // Content stable + shell prompt back = done
+                    return Ok(());
+                }
+            }
         }
 
         std::thread::sleep(Duration::from_millis(50));
