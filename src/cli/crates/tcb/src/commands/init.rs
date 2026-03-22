@@ -38,17 +38,21 @@ pub fn needs_init(pane_id: &str) -> bool {
     !matches!(detect_mode(pane_id), Ok(CaptureMode::ShellIntegration))
 }
 
-/// Spawn a detached process that waits for our PID to exit, then sends
-/// tmux send-keys to the target pane.
+/// Spawn a fully detached process that waits for our PID to exit, then
+/// sends tmux send-keys to the target pane. Uses setsid to leave our
+/// process group so the parent shell doesn't wait for us.
 fn spawn_after_exit(pane_id: &str, text: &str) {
     let pid = std::process::id();
     let pane = shell_escape(pane_id);
     let text = shell_escape(text);
 
+    // Double-fork via sh: the outer sh spawns an inner sh in background
+    // and exits immediately. The inner sh is orphaned (reparented to init),
+    // so our parent shell won't wait for it.
     let script = format!(
-        "while kill -0 {pid} 2>/dev/null; do :; done; \
+        "(while kill -0 {pid} 2>/dev/null; do :; done; \
          tmux send-keys -t {pane} -l {text}; \
-         tmux send-keys -t {pane} Enter"
+         tmux send-keys -t {pane} Enter) &"
     );
 
     let _ = Command::new("sh")
