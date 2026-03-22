@@ -9,12 +9,12 @@ __tcb_exec() {
     old_umask=$(umask)
     umask 077
 
-    # Execute command, capture stdout+stderr to file
-    eval "$*" > "$outfile" 2>&1
-    local rc=$?
-
-    # Write exit code to companion file
-    printf '%d' "$rc" > "${outfile}.rc"
+    # Execute command, tee output to both terminal and capture file
+    # so the user sees everything in the pane (shared workspace).
+    # Use a subshell + pipe to preserve the command's exit code.
+    { eval "$*" 2>&1; echo $? > "${outfile}.rc"; } | tee "$outfile"
+    local rc
+    rc=$(cat "${outfile}.rc" 2>/dev/null || echo 1)
 
     # Restore umask
     umask "$old_umask"
