@@ -10,6 +10,10 @@ const TCB_LOCK_OPTION: &str = "@tcb_lock";
 #[derive(Debug)]
 struct RawPane {
     id: String,
+    /// The underlying tmux pane ID (%XX format), used for deduplication
+    /// across grouped sessions that share the same panes.
+    #[allow(dead_code)]
+    unique_id: String,
     cmd: String,
     cwd: String,
     #[allow(dead_code)]
@@ -21,15 +25,22 @@ struct RawPane {
 }
 
 /// Parse tmux list-panes output into RawPane structs.
+/// Deduplicates panes from grouped sessions (same underlying %XX pane ID).
 fn parse_pane_list(output: &str) -> Vec<RawPane> {
+    let mut seen = std::collections::HashSet::new();
     output
         .lines()
         .filter(|l| !l.is_empty())
         .filter_map(|line| {
             let parts: Vec<&str> = line.split('\t').collect();
-            if parts.len() >= 5 {
+            if parts.len() >= 7 {
+                let unique_id = parts[6].to_string();
+                if !seen.insert(unique_id.clone()) {
+                    return None; // duplicate from grouped session
+                }
                 Some(RawPane {
                     id: parts[0].to_string(),
+                    unique_id,
                     cmd: parts[1].to_string(),
                     cwd: parts[2].to_string(),
                     width: parts[3].to_string(),
@@ -45,7 +56,7 @@ fn parse_pane_list(output: &str) -> Vec<RawPane> {
 
 /// List all tmux panes, enriching with TCB registration info.
 pub fn list_panes() -> Result<Vec<PaneInfo>> {
-    let format = "#{session_name}:#{window_index}.#{pane_index}\t#{pane_current_command}\t#{pane_current_path}\t#{pane_width}\t#{pane_height}\t#{?pane_active,*,}";
+    let format = "#{session_name}:#{window_index}.#{pane_index}\t#{pane_current_command}\t#{pane_current_path}\t#{pane_width}\t#{pane_height}\t#{?pane_active,*,}\t#{pane_id}";
     let output = tmux::list_all_panes(format)?;
     let raw_panes = parse_pane_list(&output);
 
