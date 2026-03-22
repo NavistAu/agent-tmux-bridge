@@ -1,0 +1,10 @@
+FROM tcb-test-base
+
+USER root
+RUN apt-get update && apt-get install -y --no-install-recommends zsh \
+    && rm -rf /var/lib/apt/lists/*
+
+USER probeuser
+
+# Set zsh as default shell in tmux
+RUN echo "set-option -g default-shell /usr/bin/zsh" > ~/.tmux.conf
