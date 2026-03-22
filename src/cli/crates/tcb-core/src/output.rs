@@ -68,6 +68,7 @@ pub struct MarkResponse {
     pub status: String,
     pub name: String,
     pub pane_id: String,
+    pub shell_init: bool,
 }
 
 /// Response from `tcb run`.

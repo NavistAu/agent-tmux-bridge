@@ -1,3 +1,4 @@
+use tcb_core::capture::{CaptureMode, detect_mode};
 use tcb_core::output::{print_json, MarkResponse};
 use tcb_core::pane;
 use tcb_core::tmux;
@@ -22,11 +23,35 @@ pub fn run_mark(name: &str, pane_id_arg: Option<&str>) {
         tcb_core::output::print_error(&e.to_string());
     }
 
+    // Auto-source shell integration if not already active
+    let mode = inject_shell_init(&pane_id);
+
     print_json(&MarkResponse {
         status: "marked".to_string(),
         name: name.to_string(),
         pane_id,
+        shell_init: mode == CaptureMode::ShellIntegration,
     });
+}
+
+/// If shell integration is not already active in the pane, send the init
+/// script. Returns the resulting capture mode.
+fn inject_shell_init(pane_id: &str) -> CaptureMode {
+    match detect_mode(pane_id) {
+        Ok(CaptureMode::ShellIntegration) => CaptureMode::ShellIntegration,
+        _ => {
+            // Find the tcb binary path so we can call `tcb shell-init`
+            let tcb_bin = std::env::current_exe().unwrap_or_default();
+            let cmd = format!("eval \"$({} shell-init)\"\n", tcb_bin.display());
+            if tmux::send_keys(pane_id, &cmd, true).is_ok() {
+                // Give it a moment to set @tcb_mode, then re-check
+                std::thread::sleep(std::time::Duration::from_millis(200));
+                detect_mode(pane_id).unwrap_or(CaptureMode::Unknown)
+            } else {
+                CaptureMode::Unknown
+            }
+        }
+    }
 }
 
 pub fn run_unmark(name: &str) {
@@ -38,6 +63,7 @@ pub fn run_unmark(name: &str) {
         status: "unmarked".to_string(),
         name: name.to_string(),
         pane_id: String::new(),
+        shell_init: false,
     });
 }
 
