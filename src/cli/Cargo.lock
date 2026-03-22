@@ -394,6 +394,7 @@ dependencies = [
  "nix",
  "serde",
  "serde_json",
+ "tcb-core",
  "thiserror",
  "tokio",
 ]

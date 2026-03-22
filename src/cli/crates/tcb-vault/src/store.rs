@@ -1,6 +1,8 @@
 use std::collections::HashMap;
 use std::time::Instant;
 
+use tcb_core::heuristic::HeuristicScanner;
+
 struct Secret {
     name: String,
     value: String,
@@ -21,12 +23,14 @@ pub struct SecretMetadata {
 /// serialized to disk.
 pub struct SecretStore {
     secrets: HashMap<String, Secret>,
+    scanner: HeuristicScanner,
 }
 
 impl SecretStore {
     pub fn new() -> Self {
         Self {
             secrets: HashMap::new(),
+            scanner: HeuristicScanner::from_defaults(),
         }
     }
 
@@ -170,6 +174,18 @@ impl SecretStore {
         }
 
         (result, count)
+    }
+
+    /// Combined redaction: deterministic first, then heuristic.
+    /// Returns (redacted_text, deterministic_count, heuristic_count).
+    pub fn redact_combined(&self, text: &str) -> (String, u32, u32) {
+        // Phase 1: deterministic (exact match against vault)
+        let (after_det, det_count) = self.redact(text);
+
+        // Phase 2: heuristic (pattern + entropy) using cached scanner
+        let (after_heur, heur_count) = self.scanner.redact(&after_det);
+
+        (after_heur, det_count, heur_count)
     }
 }
 
@@ -365,5 +381,39 @@ mod tests {
         let purged = store.purge_expired();
         assert!(purged.is_empty());
         assert!(store.get("forever").is_some());
+    }
+
+    #[test]
+    fn redact_combined_deterministic_first() {
+        let mut store = SecretStore::new();
+        store.store("my-aws-key", "AKIAIOSFODNN7EXAMPLE", vec![], None);
+        let (redacted, det_count, heur_count) =
+            store.redact_combined("found AKIAIOSFODNN7EXAMPLE here");
+        assert_eq!(redacted, "found [REDACTED:my-aws-key] here");
+        assert_eq!(det_count, 1);
+        assert_eq!(heur_count, 0);
+    }
+
+    #[test]
+    fn redact_combined_heuristic_catches_unknown() {
+        let store = SecretStore::new();
+        let (redacted, det_count, heur_count) =
+            store.redact_combined("found AKIAIOSFODNN7EXAMPLE here");
+        assert_eq!(det_count, 0);
+        assert!(heur_count > 0);
+        assert!(redacted.contains("[REDACTED:detected-"));
+        assert!(!redacted.contains("AKIAIOSFODNN7EXAMPLE"));
+    }
+
+    #[test]
+    fn redact_combined_both_layers() {
+        let mut store = SecretStore::new();
+        store.store("db-pw", "hunter2", vec![], None);
+        let text = "pw=hunter2 key=AKIAIOSFODNN7EXAMPLE";
+        let (redacted, det_count, heur_count) = store.redact_combined(text);
+        assert!(redacted.contains("[REDACTED:db-pw]"));
+        assert!(redacted.contains("[REDACTED:detected-"));
+        assert_eq!(det_count, 1);
+        assert!(heur_count > 0);
     }
 }
