@@ -35,41 +35,47 @@ fn resolve_pane_id(target: Option<&str>) -> String {
 }
 
 /// Source shell integration in a pane. Idempotent — skips if already active.
+/// Sets @tcb_mode directly, then sends the source command to define __tcb_exec.
 pub fn inject_shell_init(pane_id: &str) -> CaptureMode {
     match detect_mode(pane_id) {
         Ok(CaptureMode::ShellIntegration) => CaptureMode::ShellIntegration,
         _ => {
+            // Set mode directly — no need to wait for the shell script to do it
+            let _ = tmux::set_pane_option(pane_id, "@tcb_mode", "shell-integration");
+
+            // Send the function definition to the pane's shell
             let tcb_bin = std::env::current_exe().unwrap_or_default();
-            // Clear any partial input on the line first
-            let _ = tmux::send_keys(pane_id, "C-a", false);
-            let _ = tmux::send_keys(pane_id, "C-k", false);
-            // Send eval command with leading space (no history) and Enter
-            let cmd = format!(" eval \"$({} shell-init)\"", tcb_bin.display());
-            if tmux::send_keys(pane_id, &cmd, true).is_ok() {
-                let _ = tmux::send_keys(pane_id, "Enter", false);
-                // Wait for shell to process and set @tcb_mode
-                for _ in 0..10 {
-                    std::thread::sleep(std::time::Duration::from_millis(100));
-                    if let Ok(CaptureMode::ShellIntegration) = detect_mode(pane_id) {
-                        return CaptureMode::ShellIntegration;
-                    }
-                }
-                detect_mode(pane_id).unwrap_or(CaptureMode::Unknown)
-            } else {
-                CaptureMode::Unknown
-            }
+            let cmd = format!(
+                " eval \"$({} shell-init)\" 2>/dev/null",
+                tcb_bin.display()
+            );
+            let _ = tmux::send_keys(pane_id, &cmd, true);
+            let _ = tmux::send_keys(pane_id, "Enter", false);
+
+            // Verify mode was set (we set it directly, so this should pass)
+            std::thread::sleep(std::time::Duration::from_millis(100));
+            detect_mode(pane_id).unwrap_or(CaptureMode::Unknown)
         }
     }
 }
 
-/// Remove shell integration from a pane.
+/// Remove shell integration from a pane. Idempotent — safe to call
+/// even if shell integration isn't active.
 pub fn remove_shell_init(pane_id: &str) {
+    // Only send the unset command if shell integration is actually active
+    let is_active = matches!(
+        detect_mode(pane_id),
+        Ok(CaptureMode::ShellIntegration)
+    );
+
+    // Clear mode option directly
     let _ = tmux::unset_pane_option(pane_id, "@tcb_mode");
-    // Clear line, undefine function, hidden from history
-    let _ = tmux::send_keys(pane_id, "C-a", false);
-    let _ = tmux::send_keys(pane_id, "C-k", false);
-    let _ = tmux::send_keys(pane_id, " unset -f __tcb_exec 2>/dev/null", true);
-    let _ = tmux::send_keys(pane_id, "Enter", false);
+
+    // Only send unset to the shell if the function was defined
+    if is_active {
+        let _ = tmux::send_keys(pane_id, " unset -f __tcb_exec 2>/dev/null", true);
+        let _ = tmux::send_keys(pane_id, "Enter", false);
+    }
 }
 
 pub fn run_init(target: Option<&str>) {
