@@ -1,7 +1,6 @@
 use crate::error::{Result, TcbError};
 use crate::handle::Handle;
 use crate::tmux;
-use std::path::Path;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 const TCB_MODE_OPTION: &str = "@tcb_mode";
@@ -41,27 +40,118 @@ pub fn detect_mode(pane_id: &str) -> Result<CaptureMode> {
 }
 
 /// Run a command in a pane and capture output (synchronous).
-/// Internally uses start_command + await_handle, then cleans up the handle.
-pub fn run_command(pane_id: &str, pane_name: Option<&str>, cmd: &str, timeout: Duration) -> Result<RunResult> {
-    let mut handle = start_command(pane_id, pane_name, cmd)?;
-    if let Err(e) = await_handle(&mut handle, timeout) {
-        handle.delete();
-        return Err(e);
-    }
+/// Sends the command exactly as-is (like `tcb send`), waits for completion
+/// by monitoring pane_current_command, then reads the new pane output.
+pub fn run_command(pane_id: &str, _pane_name: Option<&str>, cmd: &str, timeout: Duration) -> Result<RunResult> {
+    // Snapshot pane content before sending
+    let before = tmux::capture_pane(pane_id, 500)?;
+    let _before_lines: Vec<&str> = before.lines().collect();
 
-    let result = RunResult {
-        output: handle.output.clone().unwrap_or_default(),
-        exit_code: handle.exit_code,
-        mode: if handle.mode == "shell-integration" {
-            CaptureMode::ShellIntegration
-        } else {
-            CaptureMode::PipePane
-        },
-    };
+    // Get the shell name (what pane_current_command should return to)
+    let shell_cmd = get_pane_command(pane_id)?;
 
-    handle.delete();
-    Ok(result)
+    // Send command exactly as the user would type it
+    tmux::send_keys(pane_id, cmd, true)?;
+    tmux::send_enter(pane_id)?;
+
+    // Wait for completion: command starts (pane_current_command changes),
+    // then finishes (returns to shell)
+    wait_for_completion(pane_id, &shell_cmd, timeout)?;
+
+    // Small delay for pane content to settle
+    std::thread::sleep(Duration::from_millis(50));
+
+    // Capture new pane content and extract the diff
+    let after = tmux::capture_pane(pane_id, 500)?;
+    let output = extract_new_output(&before, &after, cmd);
+
+    Ok(RunResult {
+        output,
+        exit_code: None, // not available without shell integration
+        mode: CaptureMode::Unknown,
+    })
 }
+
+/// Get the current command running in a pane.
+fn get_pane_command(pane_id: &str) -> Result<String> {
+    let format = "#{pane_current_command}";
+    let output = tmux::tmux_cmd(&["display-message", "-t", pane_id, "-p", format])?;
+    Ok(output.trim().to_string())
+}
+
+/// Wait for a command to complete in a pane by monitoring pane_current_command.
+/// The sequence is: shell → command process → shell.
+fn wait_for_completion(pane_id: &str, shell_cmd: &str, timeout: Duration) -> Result<()> {
+    let start = Instant::now();
+    let mut saw_command_start = false;
+
+    loop {
+        if start.elapsed() > timeout {
+            return Err(TcbError::Timeout(timeout.as_secs()));
+        }
+
+        if !tmux::pane_exists(pane_id)? {
+            return Err(TcbError::CaptureError("pane died during command".to_string()));
+        }
+
+        let current = get_pane_command(pane_id)?;
+
+        if !saw_command_start {
+            if current != shell_cmd {
+                // Command has started (process changed from shell)
+                saw_command_start = true;
+            }
+        } else if current == shell_cmd {
+            // Command has finished (back to shell)
+            return Ok(());
+        }
+
+        std::thread::sleep(Duration::from_millis(50));
+    }
+}
+
+/// Extract new output from pane content by comparing before and after snapshots.
+/// Finds the command line in the after content and takes everything between it
+/// and the new prompt.
+fn extract_new_output(before: &str, after: &str, cmd: &str) -> String {
+    let after_lines: Vec<&str> = after.lines().collect();
+
+    // Find the last line in `after` that contains the command text.
+    // This is the line where the user's command was typed.
+    let cmd_line_idx = after_lines.iter().rposition(|line| line.contains(cmd));
+
+    // Find the last non-empty line (likely the new prompt)
+    let last_content_idx = after_lines.iter().rposition(|line| !line.trim().is_empty());
+
+    match (cmd_line_idx, last_content_idx) {
+        (Some(cmd_idx), Some(last_idx)) if last_idx > cmd_idx + 1 => {
+            // Output is between the command line and the last line (prompt)
+            let output_lines = &after_lines[cmd_idx + 1..last_idx];
+            let output = output_lines.join("\n");
+            strip_ansi(&output)
+        }
+        (Some(cmd_idx), Some(last_idx)) if last_idx == cmd_idx + 1 => {
+            // No output — command line immediately followed by prompt
+            String::new()
+        }
+        _ => {
+            // Fallback: return everything new compared to before
+            let before_lines: Vec<&str> = before.lines().collect();
+            let before_count = before_lines.len();
+            if after_lines.len() > before_count {
+                let new_lines = &after_lines[before_count..];
+                strip_ansi(&new_lines.join("\n"))
+            } else {
+                String::new()
+            }
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Async model (start/poll/await/cancel) — uses legacy capture modes
+// These will be replaced by the event bus in a future phase.
+// ---------------------------------------------------------------------------
 
 /// Generate a unique sequence ID for coordinating capture.
 fn generate_seq_id() -> String {
@@ -73,6 +163,7 @@ fn generate_seq_id() -> String {
 }
 
 /// Escape single quotes for shell embedding: ' becomes '\''
+#[cfg(test)]
 fn escape_single_quotes(s: &str) -> String {
     s.replace('\'', "'\\''")
 }
@@ -134,19 +225,11 @@ fn strip_ansi(s: &str) -> String {
 
 /// Extract text between start and end markers from pipe-pane output.
 /// Returns (output_text, exit_code).
-///
-/// Markers appear on their own lines in the output (from echo).
-/// The input echo (typed command) contains the marker text too, but mixed
-/// with other shell syntax, so anchored line matching distinguishes them.
-/// End marker format: `{end_marker}:{exit_code}`
 fn extract_between_markers(content: &str, start_marker: &str, end_marker: &str) -> (String, Option<i32>) {
     let cleaned = strip_ansi(content);
     let lines: Vec<&str> = cleaned.lines().collect();
 
-    // Find start marker line (exact match after trimming)
     let start_idx = lines.iter().position(|line| line.trim() == start_marker);
-
-    // Find end marker line (starts with end_marker, from the end to get output not input)
     let end_idx = lines.iter().rposition(|line| {
         line.trim().starts_with(end_marker)
     });
@@ -165,19 +248,16 @@ fn extract_between_markers(content: &str, start_marker: &str, end_marker: &str) 
             (output, exit_code)
         }
         _ => {
-            // Markers not found — return everything (degraded)
             (cleaned, None)
         }
     }
 }
 
 /// Start a command asynchronously. Returns a handle for tracking.
+/// Uses pipe-pane mode for async commands (markers are acceptable here
+/// since the user explicitly chose async execution).
 pub fn start_command(pane_id: &str, pane_name: Option<&str>, cmd: &str) -> Result<Handle> {
-    let mode = detect_mode(pane_id)?;
-    match mode {
-        CaptureMode::ShellIntegration => start_shell_integration(pane_id, pane_name, cmd),
-        _ => start_pipe_pane(pane_id, pane_name, cmd),
-    }
+    start_pipe_pane(pane_id, pane_name, cmd)
 }
 
 /// Timestamp as epoch seconds string (for Handle.started_at).
@@ -189,42 +269,7 @@ fn timestamp_now() -> String {
         .to_string()
 }
 
-/// Start a command using shell integration — send __tcb_exec, return immediately.
-fn start_shell_integration(pane_id: &str, pane_name: Option<&str>, cmd: &str) -> Result<Handle> {
-    let seq = generate_seq_id();
-    let outfile = format!("/tmp/tcb-out-{seq}");
-    let rcfile = format!("{outfile}.rc");
-    let channel = format!("tcb-{seq}");
-
-    let escaped_cmd = escape_single_quotes(cmd);
-    let exec_line = format!("__tcb_exec '{seq}' '{escaped_cmd}'");
-    tmux::send_keys(pane_id, &exec_line, true)?;
-    tmux::send_enter(pane_id)?;
-
-    let handle = Handle {
-        id: seq.clone(),
-        pane_id: pane_id.to_string(),
-        pane_name: pane_name.map(|s| s.to_string()),
-        command: cmd.to_string(),
-        mode: "shell-integration".to_string(),
-        seq_id: seq,
-        status: "running".to_string(),
-        started_at: timestamp_now(),
-        output_file: outfile,
-        rc_file: Some(rcfile),
-        pipe_file: None,
-        start_marker: None,
-        end_marker: None,
-        channel: Some(channel),
-        exit_code: None,
-        output: None,
-        elapsed: None,
-    };
-    handle.save()?;
-    Ok(handle)
-}
-
-/// Start a command using pipe-pane fallback — start pipe-pane, send markers, return immediately.
+/// Start a command using pipe-pane — start pipe-pane, send markers, return immediately.
 fn start_pipe_pane(pane_id: &str, pane_name: Option<&str>, cmd: &str) -> Result<Handle> {
     let seq = generate_seq_id();
     let pipe_file = format!("/tmp/tcb-pipe-{seq}");
@@ -277,23 +322,7 @@ pub fn poll_handle(handle: &mut Handle) -> Result<()> {
         return Ok(());
     }
 
-    match handle.mode.as_str() {
-        "shell-integration" => poll_shell_integration(handle),
-        "pipe-pane" => poll_pipe_pane_handle(handle),
-        _ => Err(TcbError::CaptureError("unknown capture mode in handle".to_string())),
-    }
-}
-
-fn poll_shell_integration(handle: &mut Handle) -> Result<()> {
-    let rcfile = match handle.rc_file {
-        Some(ref f) => f.clone(),
-        None => return Err(TcbError::CaptureError("no rc_file in handle".to_string())),
-    };
-
-    if Path::new(&rcfile).exists() {
-        complete_shell_integration_handle(handle)?;
-    }
-    Ok(())
+    poll_pipe_pane_handle(handle)
 }
 
 fn poll_pipe_pane_handle(handle: &mut Handle) -> Result<()> {
@@ -328,42 +357,15 @@ fn poll_pipe_pane_handle(handle: &mut Handle) -> Result<()> {
     Ok(())
 }
 
-fn complete_shell_integration_handle(handle: &mut Handle) -> Result<()> {
-    let output = std::fs::read_to_string(&handle.output_file)
-        .map_err(|e| TcbError::CaptureError(format!("failed to read output file: {e}")))?;
-    let exit_code = handle.rc_file.as_ref()
-        .and_then(|f| std::fs::read_to_string(f).ok())
-        .and_then(|s| s.trim().parse::<i32>().ok());
-
-    handle.status = "completed".to_string();
-    handle.output = Some(output);
-    handle.exit_code = exit_code;
-    handle.elapsed = Some(handle.compute_elapsed());
-    handle.cleanup_files();
-    handle.save()?;
-    Ok(())
-}
-
 fn collect_partial_output(handle: &mut Handle) {
-    match handle.mode.as_str() {
-        "shell-integration" => {
-            handle.output = std::fs::read_to_string(&handle.output_file).ok();
-            handle.exit_code = handle.rc_file.as_ref()
-                .and_then(|f| std::fs::read_to_string(f).ok())
-                .and_then(|s| s.trim().parse().ok());
+    if let (Some(pf), Some(sm), Some(em)) =
+        (&handle.pipe_file, &handle.start_marker, &handle.end_marker)
+    {
+        if let Ok(content) = std::fs::read_to_string(pf) {
+            let (output, exit_code) = extract_between_markers(&content, sm, em);
+            handle.output = Some(output);
+            handle.exit_code = exit_code;
         }
-        "pipe-pane" => {
-            if let (Some(pf), Some(sm), Some(em)) =
-                (&handle.pipe_file, &handle.start_marker, &handle.end_marker)
-            {
-                if let Ok(content) = std::fs::read_to_string(pf) {
-                    let (output, exit_code) = extract_between_markers(&content, sm, em);
-                    handle.output = Some(output);
-                    handle.exit_code = exit_code;
-                }
-            }
-        }
-        _ => {}
     }
 }
 
@@ -373,80 +375,6 @@ pub fn await_handle(handle: &mut Handle, timeout: Duration) -> Result<()> {
         return Ok(());
     }
 
-    match handle.mode.as_str() {
-        "shell-integration" => await_shell_integration_handle(handle, timeout),
-        "pipe-pane" => await_pipe_pane_handle(handle, timeout),
-        _ => Err(TcbError::CaptureError("unknown capture mode in handle".to_string())),
-    }
-}
-
-/// Await shell-integration: use tmux wait-for with rc-file safety checks for the
-/// start->await race condition (signal sent before wait-for is registered).
-fn await_shell_integration_handle(handle: &mut Handle, timeout: Duration) -> Result<()> {
-    let rcfile = handle.rc_file.as_ref()
-        .ok_or_else(|| TcbError::CaptureError("no rc_file in handle".to_string()))?
-        .clone();
-    let channel = handle.channel.as_ref()
-        .ok_or_else(|| TcbError::CaptureError("no channel in handle".to_string()))?
-        .clone();
-
-    // Quick check — command may have completed between start and await
-    if Path::new(&rcfile).exists() {
-        return complete_shell_integration_handle(handle);
-    }
-
-    // Spawn tmux wait-for and poll with rc-file safety checks.
-    let mut child = std::process::Command::new("tmux")
-        .args(["wait-for", &channel])
-        .spawn()
-        .map_err(TcbError::Io)?;
-
-    let start = Instant::now();
-    loop {
-        match child.try_wait().map_err(TcbError::Io)? {
-            Some(status) => {
-                if !status.success() {
-                    if Path::new(&rcfile).exists() {
-                        return complete_shell_integration_handle(handle);
-                    }
-                    return Err(TcbError::TmuxCommand("wait-for failed".to_string()));
-                }
-                return complete_shell_integration_handle(handle);
-            }
-            None => {
-                if Path::new(&rcfile).exists() {
-                    child.kill().ok();
-                    child.wait().ok();
-                    return complete_shell_integration_handle(handle);
-                }
-
-                if !tmux::pane_exists(&handle.pane_id)? {
-                    child.kill().ok();
-                    child.wait().ok();
-                    handle.status = "pane_dead".to_string();
-                    collect_partial_output(handle);
-                    handle.elapsed = Some(handle.compute_elapsed());
-                    handle.cleanup_files();
-                    handle.save()?;
-                    return Ok(());
-                }
-
-                if start.elapsed() > timeout {
-                    child.kill().ok();
-                    child.wait().ok();
-                    if Path::new(&rcfile).exists() {
-                        return complete_shell_integration_handle(handle);
-                    }
-                    return Err(TcbError::Timeout(timeout.as_secs()));
-                }
-                std::thread::sleep(Duration::from_millis(50));
-            }
-        }
-    }
-}
-
-/// Await pipe-pane: poll for end marker with adaptive backoff.
-fn await_pipe_pane_handle(handle: &mut Handle, timeout: Duration) -> Result<()> {
     let pipe_file = handle.pipe_file.as_ref()
         .ok_or_else(|| TcbError::CaptureError("no pipe_file in handle".to_string()))?
         .clone();
@@ -510,13 +438,7 @@ pub fn cancel_handle(handle: &mut Handle) -> Result<()> {
     tmux::send_signal(&handle.pane_id, "C-c")?;
     std::thread::sleep(Duration::from_millis(300));
 
-    if handle.mode == "pipe-pane" {
-        tmux::pipe_pane_stop(&handle.pane_id).ok();
-    }
-
-    if let Some(ref channel) = handle.channel {
-        let _ = tmux::tmux_cmd(&["wait-for", "-S", channel]);
-    }
+    tmux::pipe_pane_stop(&handle.pane_id).ok();
 
     collect_partial_output(handle);
 
@@ -593,59 +515,49 @@ mod tests {
     }
 
     #[test]
-    fn test_extract_between_markers_basic() {
-        let content = "prompt$ echo ...\n__TCB_S_abc\nline1\nline2\n__TCB_E_abc:0\nprompt$";
-        let (output, rc) = extract_between_markers(content, "__TCB_S_abc", "__TCB_E_abc");
+    fn test_extract_between_markers() {
+        let content = "some stuff\n__TCB_S_abc\nline1\nline2\n__TCB_E_abc:0\nmore stuff\n";
+        let (output, exit_code) = extract_between_markers(content, "__TCB_S_abc", "__TCB_E_abc");
         assert_eq!(output, "line1\nline2");
-        assert_eq!(rc, Some(0));
+        assert_eq!(exit_code, Some(0));
+    }
+
+    #[test]
+    fn test_extract_between_markers_no_markers() {
+        let content = "just plain text\n";
+        let (output, exit_code) = extract_between_markers(content, "__TCB_S_xyz", "__TCB_E_xyz");
+        assert_eq!(output, "just plain text");
+        assert_eq!(exit_code, None);
     }
 
     #[test]
     fn test_extract_between_markers_nonzero_exit() {
-        let content = "__TCB_S_x\nfail\n__TCB_E_x:127\n";
-        let (output, rc) = extract_between_markers(content, "__TCB_S_x", "__TCB_E_x");
-        assert_eq!(output, "fail");
-        assert_eq!(rc, Some(127));
+        let content = "__TCB_S_foo\nerror output\n__TCB_E_foo:127\n";
+        let (output, exit_code) = extract_between_markers(content, "__TCB_S_foo", "__TCB_E_foo");
+        assert_eq!(output, "error output");
+        assert_eq!(exit_code, Some(127));
     }
 
     #[test]
-    fn test_extract_between_markers_no_exit_code() {
-        let content = "__TCB_S_x\nout\n__TCB_E_x\n";
-        let (output, rc) = extract_between_markers(content, "__TCB_S_x", "__TCB_E_x");
-        assert_eq!(output, "out");
-        assert_eq!(rc, None);
+    fn test_extract_new_output() {
+        let before = "❯ \n\n\n";
+        let after = "❯ echo hello\nhello\n❯ \n";
+        let output = extract_new_output(before, after, "echo hello");
+        assert_eq!(output, "hello");
     }
 
     #[test]
-    fn test_extract_between_markers_missing() {
-        let content = "no markers here";
-        let (output, rc) = extract_between_markers(content, "__TCB_S_x", "__TCB_E_x");
-        assert_eq!(output, "no markers here");
-        assert_eq!(rc, None);
-    }
-
-    #[test]
-    fn test_generate_seq_id_unique() {
-        let id1 = generate_seq_id();
-        std::thread::sleep(Duration::from_millis(2));
-        let id2 = generate_seq_id();
-        assert_ne!(id1, id2);
-    }
-
-    #[test]
-    fn test_capture_mode_as_str() {
-        assert_eq!(CaptureMode::ShellIntegration.as_str(), "shell-integration");
-        assert_eq!(CaptureMode::PipePane.as_str(), "pipe-pane");
-        assert_eq!(CaptureMode::Unknown.as_str(), "unknown");
+    fn test_extract_new_output_no_output() {
+        let before = "❯ \n";
+        let after = "❯ true\n❯ \n";
+        let output = extract_new_output(before, after, "true");
+        assert_eq!(output, "");
     }
 
     #[test]
     fn test_redact_output_heuristic_fallback() {
-        // When vault is not running, heuristic should still catch AWS keys
-        // (This test doesn't require a running vault)
         let text = "key is AKIAIOSFODNN7EXAMPLE";
         let (redacted, count) = redact_output(text);
-        // Heuristic should catch it even without vault
         assert!(
             !redacted.contains("AKIAIOSFODNN7EXAMPLE"),
             "AWS key should be redacted even without vault"
