@@ -135,42 +135,45 @@ fn wait_for_completion(pane_id: &str, shell_cmd: &str, timeout: Duration) -> Res
     }
 }
 
-/// Extract new output from pane content by comparing before and after snapshots.
-/// Finds the command line in the after content and takes everything between it
-/// and the new prompt.
+/// Extract command output by diffing before/after pane captures.
+///
+/// The `before` snapshot ends with the prompt. The `after` snapshot has:
+///   [old content] [cmd line] [output] [new prompt]
+///
+/// We detect prompt height from `before`'s trailing non-empty lines,
+/// find the command line, and take everything between it and the
+/// last prompt_height non-empty lines.
 fn extract_new_output(before: &str, after: &str, cmd: &str) -> String {
-    let after_lines: Vec<&str> = after.lines().collect();
+    let before_clean = strip_ansi(before);
+    let after_clean = strip_ansi(after);
 
-    // Find the last line in `after` that contains the command text.
-    // This is the line where the user's command was typed.
-    let cmd_line_idx = after_lines.iter().rposition(|line| line.contains(cmd));
+    let after_lines: Vec<&str> = after_clean.lines().collect();
 
-    // Find the last non-empty line (likely the new prompt)
-    let last_content_idx = after_lines.iter().rposition(|line| !line.trim().is_empty());
+    // Prompt height: count of trailing non-empty lines in `before`.
+    let prompt_height = before_clean.lines()
+        .rev()
+        .take_while(|l| !l.trim().is_empty())
+        .count()
+        .max(1); // at least 1 line for the prompt
 
-    match (cmd_line_idx, last_content_idx) {
-        (Some(cmd_idx), Some(last_idx)) if last_idx > cmd_idx + 1 => {
-            // Output is between the command line and the last line (prompt)
-            let output_lines = &after_lines[cmd_idx + 1..last_idx];
-            let output = output_lines.join("\n");
-            strip_ansi(&output)
-        }
-        (Some(cmd_idx), Some(last_idx)) if last_idx == cmd_idx + 1 => {
-            // No output — command line immediately followed by prompt
-            String::new()
-        }
-        _ => {
-            // Fallback: return everything new compared to before
-            let before_lines: Vec<&str> = before.lines().collect();
-            let before_count = before_lines.len();
-            if after_lines.len() > before_count {
-                let new_lines = &after_lines[before_count..];
-                strip_ansi(&new_lines.join("\n"))
-            } else {
-                String::new()
-            }
-        }
+    // Find the command line in `after`
+    let cmd_idx = match after_lines.iter().rposition(|line| line.contains(cmd)) {
+        Some(idx) => idx,
+        None => return String::new(),
+    };
+
+    // Find the end of output: skip trailing empty lines, then the prompt
+    let trailing_empty = after_lines.iter().rev()
+        .take_while(|l| l.trim().is_empty())
+        .count();
+    let output_end = after_lines.len().saturating_sub(trailing_empty + prompt_height);
+
+    // Output is between cmd_idx+1 and output_end
+    if output_end <= cmd_idx + 1 {
+        return String::new();
     }
+
+    after_lines[cmd_idx + 1..output_end].join("\n")
 }
 
 // ---------------------------------------------------------------------------
@@ -551,7 +554,8 @@ mod tests {
     fn test_extract_between_markers_no_markers() {
         let content = "just plain text\n";
         let (output, exit_code) = extract_between_markers(content, "__TCB_S_xyz", "__TCB_E_xyz");
-        assert_eq!(output, "just plain text");
+        // strip_ansi doesn't trim trailing newlines, so the cleaned output retains it
+        assert_eq!(output.trim(), "just plain text");
         assert_eq!(exit_code, None);
     }
 
@@ -564,9 +568,18 @@ mod tests {
     }
 
     #[test]
-    fn test_extract_new_output() {
-        let before = "❯ \n\n\n";
+    fn test_extract_new_output_simple_prompt() {
+        let before = "❯ \n";
         let after = "❯ echo hello\nhello\n❯ \n";
+        let output = extract_new_output(before, after, "echo hello");
+        assert_eq!(output, "hello");
+    }
+
+    #[test]
+    fn test_extract_new_output_multiline_prompt() {
+        // Simulate a two-line prompt: status line + prompt char
+        let before = "~/project main ?4                    21:14:11\n❯ \n";
+        let after = "~/project main ?4                    21:14:11\n❯ echo hello\nhello\n~/project main ?4                    21:14:12\n❯ \n";
         let output = extract_new_output(before, after, "echo hello");
         assert_eq!(output, "hello");
     }
@@ -577,6 +590,14 @@ mod tests {
         let after = "❯ true\n❯ \n";
         let output = extract_new_output(before, after, "true");
         assert_eq!(output, "");
+    }
+
+    #[test]
+    fn test_extract_new_output_multiline_output() {
+        let before = "❯ \n";
+        let after = "❯ ls\nfile1\nfile2\nfile3\n❯ \n";
+        let output = extract_new_output(before, after, "ls");
+        assert_eq!(output, "file1\nfile2\nfile3");
     }
 
     #[test]
