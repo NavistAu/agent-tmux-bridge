@@ -51,10 +51,14 @@ pub fn list_panes() -> Result<Vec<PaneInfo>> {
 
     let mut panes = Vec::new();
     for raw in raw_panes {
-        let name = tmux::get_pane_option(&raw.id, TCB_NAME_OPTION)?;
-        let locked = tmux::get_pane_option(&raw.id, TCB_LOCK_OPTION)?;
+        // Skip panes that error (e.g. from dead sessions)
+        let name = match tmux::get_pane_option(&raw.id, TCB_NAME_OPTION) {
+            Ok(n) => n,
+            Err(_) => continue,
+        };
+        let locked = tmux::get_pane_option(&raw.id, TCB_LOCK_OPTION).unwrap_or(None);
 
-        let host = extract_hostname(&raw.id).unwrap_or_else(|| "localhost".to_string());
+        let host = extract_hostname(&raw.id).unwrap_or_default();
         let mode = capture::detect_mode(&raw.id)
             .map(|m| m.as_str().to_string())
             .unwrap_or_else(|_| "unknown".to_string());

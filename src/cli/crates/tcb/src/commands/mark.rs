@@ -55,15 +55,7 @@ fn inject_shell_init(pane_id: &str) -> CaptureMode {
 }
 
 pub fn run_unmark(name: Option<&str>) {
-    let codeword = match name {
-        Some(n) => n.to_string(),
-        None => match current_pane_codeword() {
-            Some(cw) => cw,
-            None => tcb_core::output::print_error(
-                "no codeword given and current pane is not registered",
-            ),
-        },
-    };
+    let codeword = resolve_target_or_current(name);
 
     if let Err(e) = pane::unmark_pane(&codeword) {
         tcb_core::output::print_error(&e.to_string());
@@ -78,10 +70,24 @@ pub fn run_unmark(name: Option<&str>) {
 }
 
 /// Look up the codeword (@tcb_name) of the current pane via $TMUX_PANE.
-fn current_pane_codeword() -> Option<String> {
+pub(crate) fn current_pane_codeword() -> Option<String> {
     let tmux_pane = std::env::var("TMUX_PANE").ok()?;
     let pane_id = resolve_tmux_pane_env(&tmux_pane)?;
     tmux::get_pane_option(&pane_id, "@tcb_name").ok().flatten()
+}
+
+/// Resolve an optional target argument to a codeword.
+/// If target is Some, uses that. If None, falls back to current pane codeword.
+pub(crate) fn resolve_target_or_current(target: Option<&str>) -> String {
+    match target {
+        Some(t) => t.to_string(),
+        None => match current_pane_codeword() {
+            Some(cw) => cw,
+            None => tcb_core::output::print_error(
+                "no target given and current pane is not registered — use `tcb mark` first",
+            ),
+        },
+    }
 }
 
 /// Resolve $TMUX_PANE (%123) to session:window.pane format.

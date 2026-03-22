@@ -1,10 +1,16 @@
 use tcb_core::output::{print_json, ListResponse};
 use tcb_core::pane;
 
-pub fn run(plain: bool) {
+pub fn run(show_all: bool, plain: bool) {
     let panes = match pane::list_panes() {
         Ok(p) => p,
         Err(e) => tcb_core::output::print_error(&e.to_string()),
+    };
+
+    let panes = if show_all {
+        panes
+    } else {
+        panes.into_iter().filter(|p| p.name.is_some()).collect()
     };
 
     if plain {

@@ -19,13 +19,17 @@ struct Cli {
 
 #[derive(clap::Subcommand)]
 enum Commands {
-    /// Show all panes (registered and unregistered)
-    List,
+    /// Show registered panes (or all with --all)
+    List {
+        /// Show all panes, not just registered ones
+        #[arg(long)]
+        all: bool,
+    },
 
     /// Read pane contents
     Read {
-        /// Pane codeword (or raw ID with --force)
-        target: String,
+        /// Pane codeword (defaults to current pane)
+        target: Option<String>,
 
         /// Number of scrollback lines to capture
         #[arg(long, short = 'n', default_value = "50")]
@@ -40,8 +44,8 @@ enum Commands {
 
     /// Show pane status (host, cwd, process, etc.)
     Status {
-        /// Pane codeword (or raw ID with --force)
-        target: String,
+        /// Pane codeword (defaults to current pane)
+        target: Option<String>,
     },
 
     /// Send text to a pane
@@ -186,14 +190,20 @@ enum VaultAction {
 }
 
 fn main() {
+    use commands::mark::resolve_target_or_current;
+
     let cli = Cli::parse();
     match cli.command {
-        Commands::List => commands::list::run(cli.plain),
+        Commands::List { all } => commands::list::run(all, cli.plain),
         Commands::Read { target, lines } => {
+            let target = resolve_target_or_current(target.as_deref());
             commands::read::run(&target, lines, cli.force, cli.plain)
         }
         Commands::Find { pattern } => commands::find::run(&pattern, cli.plain),
-        Commands::Status { target } => commands::status::run(&target, cli.force, cli.plain),
+        Commands::Status { target } => {
+            let target = resolve_target_or_current(target.as_deref());
+            commands::status::run(&target, cli.force, cli.plain)
+        }
         Commands::Send {
             target,
             text,
