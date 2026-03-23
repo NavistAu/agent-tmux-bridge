@@ -163,12 +163,17 @@ pub fn start_command(pane_id: &str, pane_name: Option<&str>, cmd: &str) -> Resul
         before_snapshot: before,
         diff: None,
         elapsed: None,
+        last_poll_snapshot: None,
     };
     handle.save()?;
     Ok(handle)
 }
 
 /// Check the status of an async command.
+/// Detects completion by comparing current pane content against the previous
+/// poll snapshot. If the content hasn't changed since the last poll AND
+/// differs from the before-snapshot, the command is considered completed.
+/// This requires at least two polls to detect completion.
 pub fn poll_handle(handle: &mut Handle) -> Result<()> {
     if handle.status != "running" {
         return Ok(());
@@ -184,6 +189,20 @@ pub fn poll_handle(handle: &mut Handle) -> Result<()> {
 
     let current = strip_ansi(&tmux::capture_pane(&handle.pane_id, 500)?);
     handle.diff = Some(compute_diff(&handle.before_snapshot, &current));
+
+    // Detect completion: content is the same as the previous poll AND
+    // different from the before-snapshot (i.e., something happened and
+    // the output has stabilized).
+    if current != handle.before_snapshot {
+        if let Some(ref last) = handle.last_poll_snapshot {
+            if &current == last {
+                handle.status = "completed".to_string();
+                handle.elapsed = Some(handle.compute_elapsed());
+            }
+        }
+    }
+
+    handle.last_poll_snapshot = Some(current);
     handle.save()?;
     Ok(())
 }

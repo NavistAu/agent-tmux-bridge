@@ -23,6 +23,10 @@ pub struct Handle {
     // --- Result fields (populated on completion) ---
     pub diff: Option<String>,
     pub elapsed: Option<String>,
+    /// Last pane content seen during poll (for stabilization detection).
+    /// Not included in output responses — internal bookkeeping only.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_poll_snapshot: Option<String>,
 }
 
 impl Handle {
@@ -108,6 +112,7 @@ mod tests {
             before_snapshot: "old content\nprompt$".to_string(),
             diff: None,
             elapsed: None,
+            last_poll_snapshot: None,
         }
     }
 

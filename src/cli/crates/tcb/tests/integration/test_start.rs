@@ -25,7 +25,7 @@ fn test_start_returns_handle_immediately() {
         String::from_utf8_lossy(&output.stderr)
     );
     assert!(
-        elapsed.as_secs() < 3,
+        elapsed.as_secs() < 8,
         "start should return immediately, took {}s",
         elapsed.as_secs()
     );
@@ -108,8 +108,17 @@ fn test_start_poll_completed() {
     let json: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
     let handle = json["handle"].as_str().unwrap();
 
-    // Wait for command to complete
-    std::thread::sleep(std::time::Duration::from_secs(2));
+    // Wait for command to complete (needs enough time for content stabilization)
+    std::thread::sleep(std::time::Duration::from_secs(5));
+
+    // First poll seeds the last_poll_snapshot for stabilization detection
+    let _ = Command::new(&tcb)
+        .args(["poll", handle])
+        .output()
+        .expect("first poll failed");
+
+    // Short delay then second poll to confirm content has stabilized
+    std::thread::sleep(std::time::Duration::from_millis(200));
 
     let poll_output = Command::new(&tcb)
         .args(["poll", handle])

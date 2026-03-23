@@ -95,10 +95,10 @@ pub fn resolve_codeword(codeword: &str) -> Result<String> {
 }
 
 /// Resolve a pane target: tries as codeword first, then as raw tmux pane ID.
-/// The `force` parameter is accepted for backwards compatibility but ignored —
-/// raw pane IDs always work.
+/// When `force` is false, raw pane IDs only resolve if the pane is registered
+/// (has a codeword). Use `--force` to operate on unregistered panes.
 /// Returns (pane_id, PaneInfo).
-pub fn resolve_target(target: &str, _force: bool) -> Result<(String, PaneInfo)> {
+pub fn resolve_target(target: &str, force: bool) -> Result<(String, PaneInfo)> {
     let panes = list_panes()?;
 
     // First try as codeword
@@ -111,12 +111,18 @@ pub fn resolve_target(target: &str, _force: bool) -> Result<(String, PaneInfo)> 
     // Try as raw pane ID
     for pane in &panes {
         if pane.id == target {
+            if !force && pane.name.is_none() {
+                return Err(TcbError::PaneNotRegistered(target.to_string()));
+            }
             return Ok((pane.id.clone(), pane.clone()));
         }
     }
 
     // Pane might exist but wasn't in list (shouldn't happen, but check)
     if tmux::pane_exists(target)? {
+        if !force {
+            return Err(TcbError::PaneNotRegistered(target.to_string()));
+        }
         return Err(TcbError::PaneNotFound(target.to_string()));
     }
 

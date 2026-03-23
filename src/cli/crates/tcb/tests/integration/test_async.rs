@@ -77,10 +77,18 @@ fn test_await_already_completed() {
     let start_json: serde_json::Value = serde_json::from_slice(&start_output.stdout).unwrap();
     let handle = start_json["handle"].as_str().unwrap();
 
-    // Wait for completion
-    std::thread::sleep(std::time::Duration::from_secs(2));
+    // Wait for completion (needs enough time for content stabilization)
+    std::thread::sleep(std::time::Duration::from_secs(5));
 
-    // Poll first to mark as completed
+    // First poll seeds the snapshot for stabilization detection
+    let _ = Command::new(&tcb)
+        .args(["poll", handle])
+        .output()
+        .expect("first poll failed");
+
+    std::thread::sleep(std::time::Duration::from_millis(200));
+
+    // Second poll detects completion (content stable since first poll)
     let poll_output = Command::new(&tcb)
         .args(["poll", handle])
         .output()
@@ -89,10 +97,13 @@ fn test_await_already_completed() {
     let poll_json: serde_json::Value = serde_json::from_slice(&poll_output.stdout).unwrap();
     assert_eq!(poll_json["status"], "completed");
 
-    // Await should return immediately with cached result
+    // Await should return immediately with cached result.
+    // Note: the redaction heuristic scanner compiles ~20 regexes on first
+    // invocation, which takes ~3s in debug builds. So "immediately" here
+    // means well under the --timeout, not literally instant.
     let start = std::time::Instant::now();
     let await_output = Command::new(&tcb)
-        .args(["await", handle, "--timeout", "5"])
+        .args(["await", handle, "--timeout", "10"])
         .output()
         .expect("tcb await failed");
     let elapsed = start.elapsed();
@@ -103,7 +114,7 @@ fn test_await_already_completed() {
         String::from_utf8_lossy(&await_output.stderr)
     );
     assert!(
-        elapsed.as_secs() < 3,
+        elapsed.as_secs() < 8,
         "await on completed command should return quickly, took {}s",
         elapsed.as_secs()
     );

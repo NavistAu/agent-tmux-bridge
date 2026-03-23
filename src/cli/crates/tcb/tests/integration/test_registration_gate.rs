@@ -15,7 +15,7 @@ fn test_read_unregistered_pane_fails() {
     assert!(!output.status.success());
     let stderr = String::from_utf8_lossy(&output.stderr);
     assert!(
-        stderr.contains("not found") || stderr.contains("not registered"),
+        stderr.contains("not found") || stderr.contains("not registered") || stderr.contains("use `tcb mark`"),
         "should refuse unregistered pane: {stderr}"
     );
 

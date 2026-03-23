@@ -7,7 +7,7 @@ fn test_list_returns_json_with_panes() {
     let tcb = tcb_bin();
 
     let output = Command::new(&tcb)
-        .args(["list"])
+        .args(["list", "--all"])
         .output()
         .expect("tcb list failed");
 
