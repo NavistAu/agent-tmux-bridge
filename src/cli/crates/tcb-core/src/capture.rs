@@ -1,7 +1,18 @@
 use crate::error::{Result, TcbError};
 use crate::handle::Handle;
 use crate::tmux;
+use similar::TextDiff;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+
+/// Compute a unified diff between before and after pane content.
+pub fn compute_diff(before: &str, after: &str) -> String {
+    let diff = TextDiff::from_lines(before, after);
+    let mut result = String::new();
+    for hunk in diff.unified_diff().context_radius(3).iter_hunks() {
+        result.push_str(&hunk.to_string());
+    }
+    result
+}
 
 const TCB_MODE_OPTION: &str = "@tcb_mode";
 
@@ -137,43 +148,107 @@ fn wait_for_completion(pane_id: &str, shell_cmd: &str, timeout: Duration) -> Res
 
 /// Extract command output by diffing before/after pane captures.
 ///
-/// The `before` snapshot ends with the prompt. The `after` snapshot has:
-///   [old content] [cmd line] [output] [new prompt]
-///
-/// We detect prompt height from `before`'s trailing non-empty lines,
-/// find the command line, and take everything between it and the
-/// last prompt_height non-empty lines.
+/// The last line of `before` is the prompt (e.g. `❯`). In `after`, we find
+/// the line containing our command (which starts with the prompt + command),
+/// and the same prompt line reappears at the end after the output.
+/// Everything between is the command's output.
 fn extract_new_output(before: &str, after: &str, cmd: &str) -> String {
     let before_clean = strip_ansi(before);
     let after_clean = strip_ansi(after);
 
+    let before_lines: Vec<&str> = before_clean.lines().collect();
     let after_lines: Vec<&str> = after_clean.lines().collect();
 
-    // Prompt height: count of trailing non-empty lines in `before`.
-    let prompt_height = before_clean.lines()
-        .rev()
-        .take_while(|l| !l.trim().is_empty())
-        .count()
-        .max(1); // at least 1 line for the prompt
+    // The prompt indicator is the last non-empty line of `before`.
+    // This same line (without the command text) appears at the end of `after`.
+    let prompt_line = match before_lines.iter().rposition(|l| !l.trim().is_empty()) {
+        Some(idx) => before_lines[idx].trim(),
+        None => return String::new(),
+    };
 
-    // Find the command line in `after`
+    // Find the command line in `after` (last occurrence containing cmd text)
     let cmd_idx = match after_lines.iter().rposition(|line| line.contains(cmd)) {
         Some(idx) => idx,
         None => return String::new(),
     };
 
-    // Find the end of output: skip trailing empty lines, then the prompt
-    let trailing_empty = after_lines.iter().rev()
-        .take_while(|l| l.trim().is_empty())
-        .count();
-    let output_end = after_lines.len().saturating_sub(trailing_empty + prompt_height);
+    // Find the new prompt at the end of `after`: the last line that matches
+    // the prompt indicator (trimmed). Search from after cmd_idx only.
+    let prompt_idx = after_lines.iter()
+        .enumerate()
+        .rev()
+        .find(|(i, line)| *i > cmd_idx && line.trim() == prompt_line)
+        .map(|(i, _)| i);
 
-    // Output is between cmd_idx+1 and output_end
+    let output_end = match prompt_idx {
+        Some(idx) => idx,
+        None => {
+            // No prompt found after command — take everything after cmd line
+            after_lines.len()
+        }
+    };
+
     if output_end <= cmd_idx + 1 {
         return String::new();
     }
 
-    after_lines[cmd_idx + 1..output_end].join("\n")
+    // Check for multi-line prompt: lines between cmd output and prompt_idx
+    // that are part of the prompt (e.g. status bar). We identify these by
+    // checking if the lines just above prompt_idx in `after` match the lines
+    // just above the prompt in `before` (same relative position).
+    let mut adjusted_end = output_end;
+    let before_prompt_idx = before_lines.iter()
+        .rposition(|l| l.trim() == prompt_line)
+        .unwrap_or(0);
+
+    // Walk backwards from prompt_idx, matching against before's pre-prompt lines
+    for offset in 1.. {
+        let ai = match adjusted_end.checked_sub(offset) {
+            Some(i) if i > cmd_idx => i,
+            _ => break,
+        };
+        let bi = match before_prompt_idx.checked_sub(offset) {
+            Some(i) => i,
+            None => break,
+        };
+        // Only strip if the before line is NOT command output (i.e. it existed
+        // before the command was sent, in the pre-prompt area)
+        let before_line = before_lines[bi].trim();
+        let after_line = after_lines[ai].trim();
+        // Only match long lines (≥15 chars) to avoid false positives on
+        // short output like "hello" or "ok" that coincidentally matches.
+        // Prompt status bars are typically long (paths, git info, timestamps).
+        if before_line.len() >= 15 && similar_prompt_line(before_line, after_line) {
+            if before_prompt_idx - bi <= 5 {
+                adjusted_end = ai;
+            } else {
+                break;
+            }
+        } else {
+            break;
+        }
+    }
+
+    if adjusted_end <= cmd_idx + 1 {
+        return String::new();
+    }
+
+    after_lines[cmd_idx + 1..adjusted_end].join("\n")
+}
+
+/// Check if two lines are similar enough to be the same prompt element
+/// (e.g. status bar where only the timestamp differs).
+fn similar_prompt_line(a: &str, b: &str) -> bool {
+    if a.is_empty() || b.is_empty() {
+        return false;
+    }
+    // Must share a long common prefix (>70% of shorter line)
+    let min_len = a.len().min(b.len());
+    if min_len < 10 {
+        return false; // short lines are too ambiguous
+    }
+    let common = a.chars().zip(b.chars()).take_while(|(ca, cb)| ca == cb).count();
+    common > min_len * 7 / 10
 }
 
 // ---------------------------------------------------------------------------
@@ -569,35 +644,82 @@ mod tests {
 
     #[test]
     fn test_extract_new_output_simple_prompt() {
-        let before = "❯ \n";
-        let after = "❯ echo hello\nhello\n❯ \n";
+        let before = "old stuff\n❯";
+        let after = "old stuff\n❯ echo hello\nhello\n❯";
         let output = extract_new_output(before, after, "echo hello");
         assert_eq!(output, "hello");
     }
 
     #[test]
     fn test_extract_new_output_multiline_prompt() {
-        // Simulate a two-line prompt: status line + prompt char
-        let before = "~/project main ?4                    21:14:11\n❯ \n";
-        let after = "~/project main ?4                    21:14:11\n❯ echo hello\nhello\n~/project main ?4                    21:14:12\n❯ \n";
+        // Two-line prompt: status line + prompt char (matches real user's prompt)
+        let before = "old stuff\n~/.claude/skills/tmux-claude-bridge phase5 ?4                    21:14:11\n❯";
+        let after = "old stuff\n~/.claude/skills/tmux-claude-bridge phase5 ?4                    21:14:11\n❯ echo hello\nhello\n~/.claude/skills/tmux-claude-bridge phase5 ?4                    21:14:12\n❯";
         let output = extract_new_output(before, after, "echo hello");
         assert_eq!(output, "hello");
     }
 
     #[test]
     fn test_extract_new_output_no_output() {
-        let before = "❯ \n";
-        let after = "❯ true\n❯ \n";
+        let before = "old stuff\n❯";
+        let after = "old stuff\n❯ true\n❯";
         let output = extract_new_output(before, after, "true");
         assert_eq!(output, "");
     }
 
     #[test]
     fn test_extract_new_output_multiline_output() {
-        let before = "❯ \n";
-        let after = "❯ ls\nfile1\nfile2\nfile3\n❯ \n";
+        let before = "old stuff\n❯";
+        let after = "old stuff\n❯ ls\nfile1\nfile2\nfile3\n❯";
         let output = extract_new_output(before, after, "ls");
         assert_eq!(output, "file1\nfile2\nfile3");
+    }
+
+    #[test]
+    fn test_extract_new_output_real_capture_data() {
+        // Actual data from tmux capture-pane -p (from real testing)
+        let before = concat!(
+            "❯ echo this is run\n",
+            "this is run\n",
+            "❯ echo test_capture_output_12345\n",
+            "test_capture_output_12345\n",
+            "~/.claude/skills/tmux-claude-bridge phase5-heuristic-redaction ?4                    21:19:56\n",
+            "❯",
+        );
+        let after = concat!(
+            "❯ echo test_capture_output_12345\n",
+            "test_capture_output_12345\n",
+            "❯ echo test_capture_12345\n",
+            "test_capture_12345\n",
+            "~/.claude/skills/tmux-claude-bridge phase5-heuristic-redaction ?4                    21:20:09\n",
+            "❯",
+        );
+        let output = extract_new_output(before, after, "echo test_capture_12345");
+        assert_eq!(output, "test_capture_12345");
+    }
+
+    #[test]
+    fn test_extract_new_output_repeated_command() {
+        // Same command run multiple times — should extract the last occurrence's output
+        let before = "❯ echo hello\nhello\n❯ echo hello\nhello\n❯";
+        let after = "❯ echo hello\nhello\n❯ echo hello\nhello\n❯ echo hello\nhello\n❯";
+        let output = extract_new_output(before, after, "echo hello");
+        assert_eq!(output, "hello");
+    }
+
+    #[test]
+    fn test_compute_diff_simple() {
+        let before = "prompt$\n";
+        let after = "prompt$ echo hello\nhello\nprompt$\n";
+        let diff = compute_diff(before, after);
+        assert!(diff.contains("+prompt$ echo hello"));
+        assert!(diff.contains("+hello"));
+    }
+
+    #[test]
+    fn test_compute_diff_no_change() {
+        let diff = compute_diff("same\n", "same\n");
+        assert!(diff.is_empty());
     }
 
     #[test]
