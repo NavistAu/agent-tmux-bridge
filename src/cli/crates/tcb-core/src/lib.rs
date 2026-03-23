@@ -4,5 +4,6 @@ pub mod handle;
 pub mod heuristic;
 pub mod output;
 pub mod pane;
+pub mod probe;
 pub mod tmux;
 pub mod vault;

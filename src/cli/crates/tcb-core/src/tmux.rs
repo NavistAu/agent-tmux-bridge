@@ -138,6 +138,16 @@ pub fn wait_for(channel: &str, timeout: Duration) -> Result<()> {
     }
 }
 
+/// Send raw tmux key names (without -l flag) to a pane.
+/// Unlike `send_keys`, this does not use the -l flag, so key names like
+/// "BSpace", "Escape", "Enter" are interpreted as tmux key names.
+pub fn send_keys_raw(pane_id: &str, keys: &[&str]) -> Result<()> {
+    let mut args = vec!["send-keys", "-t", pane_id];
+    args.extend_from_slice(keys);
+    tmux_cmd(&args)?;
+    Ok(())
+}
+
 /// Start pipe-pane, streaming pane output to a file.
 pub fn pipe_pane_start(pane_id: &str, file: &str) -> Result<()> {
     tmux_cmd(&["pipe-pane", "-t", pane_id, &format!("cat >> '{file}'")])?;
