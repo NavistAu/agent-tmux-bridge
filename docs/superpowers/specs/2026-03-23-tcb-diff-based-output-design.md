@@ -50,7 +50,18 @@ No `exit_code` field — if the caller needs it, they append `; echo $?` to the 
 1. Read handle to get the before snapshot
 2. Capture current pane content
 3. Compute diff between before and current
-4. Return JSON with diff-so-far and whether content has stabilized
+4. Return JSON:
+
+```json
+{
+  "handle": "abc123",
+  "command": "make build",
+  "stabilized": false,
+  "diff": "@@ -1 +1,5 @@\n+$ make build\n+Compiling foo...\n ...",
+  "pane": "%5",
+  "pane_current_command": "make"
+}
+```
 
 ### `tcb await`
 
@@ -63,9 +74,9 @@ No `exit_code` field — if the caller needs it, they append `; echo $?` to the 
 ### `tcb cancel`
 
 1. Send C-c to the pane
-2. Wait briefly for stabilization
+2. Run one stabilization cycle (two captures 50ms apart) to let the interrupt land
 3. Compute diff between before (from handle) and current
-4. Return JSON with partial diff
+4. Return JSON with partial diff (same format as `run`)
 
 ### `tcb send` — unchanged
 
@@ -105,18 +116,21 @@ Captures pane content via `capture-pane -p`. Returns raw text.
 - **`send`/`read` primitives** — raw tmux operations, no changes needed
 - **Heuristic redaction** — applied to the diff text before returning
 - **Vault integration** — deterministic + heuristic redaction pipeline
-- **Handle persistence** — JSON files in `/tmp/tcb-handles/`, but storing before-snapshot instead of pipe file path
+- **Handle persistence** — JSON files in `/tmp/tcb-handles/`, storing: handle ID, command text, before snapshot, pane ID, timestamp. Fields removed from current Handle: `mode`, `seq_id`, `output_file`, `rc_file`, `pipe_file`, `start_marker`, `end_marker`, `channel`.
 - **`pane_current_command`** — still reported, useful for callers to know what's running
-
-## Content stabilization
-
-The existing approach works: poll `capture-pane` at 50ms intervals, wait for two consecutive identical captures. The test suite confirmed this stabilizes within one poll cycle in all environments except p10k (which needs 2-3 cycles for async prompt rewrites).
-
-The stabilization timeout is configurable. Default remains 5 seconds.
+- **`strip_ansi`** — kept and applied to capture-pane output before diffing, so the diff contains clean text (same as `capture-pane -p` which strips escapes)
 
 ## Diff format
 
-Standard unified diff format (same as `diff -u` output). This is widely understood, parseable, and shows context around changes. The `+` lines show what appeared, `-` lines show what disappeared, ` ` lines show unchanged context.
+Standard unified diff format (same as `diff -u` output), generated using the `similar` crate. This is widely understood, parseable, and shows context around changes. The `+` lines show what appeared, `-` lines show what disappeared, ` ` lines show unchanged context.
+
+## Capture scope
+
+Both before and after captures use `capture-pane -p` with scrollback (`-S -500`). This ensures command output that scrolls past the visible area is still included in the diff. `capture-pane -p` strips ANSI escapes automatically, so the diff contains clean text.
+
+## TUI and raw-mode behavior
+
+If the target pane is running a TUI (vim, less, htop) or raw-mode process (cat, a custom REPL), `tcb run` still works — it returns the diff as-is. For TUIs the diff will be a full-screen redraw; for raw-mode processes the diff won't have prompt anchors. The consumer deals with interpretation. tcb does not error out or refuse to run based on `pane_current_command`.
 
 ## Design rationale
 
