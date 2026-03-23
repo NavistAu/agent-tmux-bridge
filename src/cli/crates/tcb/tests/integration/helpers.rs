@@ -28,22 +28,6 @@ impl Drop for TestSession {
 /// Create a test tmux session with two panes.
 /// Returns a TestSession guard that auto-cleans on drop.
 pub fn setup_test_session() -> TestSession {
-    // Clean up any stale sessions from this PID
-    let pid = std::process::id();
-    let prefix = format!("tcb-test-{pid}-");
-    if let Ok(output) = Command::new("tmux")
-        .args(["list-sessions", "-F", "#{session_name}"])
-        .output()
-    {
-        for session in String::from_utf8_lossy(&output.stdout).lines() {
-            if session.starts_with(&prefix) {
-                let _ = Command::new("tmux")
-                    .args(["kill-session", "-t", session])
-                    .output();
-            }
-        }
-    }
-
     let session = unique_session_name();
 
     // Create session (detached)
