@@ -31,7 +31,7 @@ fn parse_pane_list(output: &str) -> Vec<RawPane> {
         .lines()
         .filter(|l| !l.is_empty())
         .filter_map(|line| {
-            let parts: Vec<&str> = line.split('\t').collect();
+            let parts: Vec<&str> = line.split('|').collect();
             if parts.len() >= 7 {
                 let unique_id = parts[6].to_string();
                 if !seen.insert(unique_id.clone()) {
@@ -55,7 +55,8 @@ fn parse_pane_list(output: &str) -> Vec<RawPane> {
 
 /// List all tmux panes, enriching with TCB registration info.
 pub fn list_panes() -> Result<Vec<PaneInfo>> {
-    let format = "#{session_name}:#{window_index}.#{pane_index}\t#{pane_current_command}\t#{pane_current_path}\t#{pane_width}\t#{pane_height}\t#{?pane_active,*,}\t#{pane_id}";
+    // Use | as separator — tmux 3.4 converts \t to underscore in format output
+    let format = "#{session_name}:#{window_index}.#{pane_index}|#{pane_current_command}|#{pane_current_path}|#{pane_width}|#{pane_height}|#{?pane_active,*,}|#{pane_id}";
     let output = tmux::list_all_panes(format)?;
     let raw_panes = parse_pane_list(&output);
 

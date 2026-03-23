@@ -1,46 +1,29 @@
-use crate::helpers::*;
-use std::process::Command;
+use crate::docker::*;
 
 #[test]
 fn test_list_returns_json_with_panes() {
-    let ts = setup_test_session();
-    let session = &ts.session;
-    let tcb = tcb_bin();
+    let results = docker_tcb_test(&[
+        &["list", "--all"],
+    ]);
 
-    let output = Command::new(&tcb)
-        .args(["list", "--all"])
-        .output()
-        .expect("tcb list failed");
-
-    assert!(
-        output.status.success(),
-        "tcb list failed: {}",
-        String::from_utf8_lossy(&output.stderr)
-    );
-
-    let json: serde_json::Value =
-        serde_json::from_slice(&output.stdout).expect("invalid JSON from tcb list");
-
+    results[0].assert_success();
+    let json = results[0].json();
     let panes = json["panes"].as_array().expect("panes should be an array");
     assert!(
-        panes
-            .iter()
-            .any(|p| p["id"].as_str().unwrap().starts_with(&format!("{session}:"))),
+        panes.iter().any(|p| p["id"].as_str().unwrap().starts_with("test:")),
         "should find test session panes"
     );
 }
 
 #[test]
 fn test_list_plain_shows_header() {
-    let _ts = setup_test_session();
-    let tcb = tcb_bin();
+    let results = docker_tcb_test(&[
+        &["list", "--plain"],
+    ]);
 
-    let output = Command::new(&tcb)
-        .args(["list", "--plain"])
-        .output()
-        .expect("tcb list --plain failed");
-
-    assert!(output.status.success());
-    let stdout = String::from_utf8_lossy(&output.stdout);
-    assert!(stdout.contains("PANE"), "plain output should have header");
+    results[0].assert_success();
+    assert!(
+        results[0].stdout.contains("PANE"),
+        "plain output should have header"
+    );
 }

@@ -1,198 +1,92 @@
-use crate::helpers::*;
-use std::process::Command;
+use crate::docker::*;
 
 #[test]
 fn test_await_blocks_until_completion() {
-    let ts = setup_test_session();
-    let pane1 = &ts.pane1;
-    let tcb = tcb_bin();
+    let results = docker_test(&[
+        TestStep::Tcb(&["mark", "test-await-blk", "--pane", "$PANE1"]),
+        TestStep::Shell("HANDLE=$(/usr/local/bin/tcb start test-await-blk 'sleep 2 && echo await_done' | jq -r .handle)"),
+        TestStep::Tcb(&["await", "$HANDLE", "--timeout", "30"]),
+    ]);
 
-    Command::new(&tcb)
-        .args(["mark", "test-await-blk", "--pane", pane1])
-        .output()
-        .unwrap();
-
-    let start_output = Command::new(&tcb)
-        .args(["start", "test-await-blk", "sleep 2 && echo await_done"])
-        .output()
-        .expect("tcb start failed");
-
-    assert!(start_output.status.success());
-    let start_json: serde_json::Value = serde_json::from_slice(&start_output.stdout).unwrap();
-    let handle = start_json["handle"].as_str().unwrap();
-
-    let start = std::time::Instant::now();
-    let await_output = Command::new(&tcb)
-        .args(["await", handle, "--timeout", "30"])
-        .output()
-        .expect("tcb await failed");
-
-    let elapsed = start.elapsed();
+    results[0].assert_success();
+    results[1].assert_success();
 
     assert!(
-        await_output.status.success(),
-        "tcb await failed: {}",
-        String::from_utf8_lossy(&await_output.stderr)
-    );
-    assert!(
-        elapsed.as_secs() >= 1,
+        results[1].elapsed_ms >= 1000,
         "await should block for at least 1s, took {}ms",
-        elapsed.as_millis()
+        results[1].elapsed_ms
     );
 
-    let json: serde_json::Value = serde_json::from_slice(&await_output.stdout).unwrap();
+    let json = results[1].json();
     assert_eq!(json["status"], "completed");
-    assert!(
-        json["diff"].as_str().is_some(),
-        "completed await should have a diff string, got: {json}"
-    );
-    let diff = json["diff"].as_str().unwrap();
+    let diff = json["diff"].as_str().expect("completed await should have diff");
     assert!(
         diff.contains("await_done"),
         "diff should contain await_done, got: {diff}"
     );
-
-    // Cleanup
-    let _ = Command::new(&tcb)
-        .args(["cancel", handle])
-        .output();
 }
 
 #[test]
 fn test_await_already_completed() {
-    let ts = setup_test_session();
-    let pane1 = &ts.pane1;
-    let tcb = tcb_bin();
+    let results = docker_test(&[
+        TestStep::Tcb(&["mark", "test-await-cached", "--pane", "$PANE1"]),
+        TestStep::Shell("HANDLE=$(/usr/local/bin/tcb start test-await-cached 'echo cached_result' | jq -r .handle)"),
+        // Wait for completion
+        TestStep::Sleep(5000),
+        // First poll seeds snapshot
+        TestStep::Shell("/usr/local/bin/tcb poll $HANDLE > /dev/null 2>&1"),
+        TestStep::Sleep(200),
+        // Second poll detects completion
+        TestStep::Shell("/usr/local/bin/tcb poll $HANDLE > /dev/null 2>&1"),
+        // Await should return quickly with cached result
+        TestStep::Tcb(&["await", "$HANDLE", "--timeout", "30"]),
+    ]);
 
-    Command::new(&tcb)
-        .args(["mark", "test-await-cached", "--pane", pane1])
-        .output()
-        .unwrap();
+    results[0].assert_success();
+    results[1].assert_success();
 
-    let start_output = Command::new(&tcb)
-        .args(["start", "test-await-cached", "echo cached_result"])
-        .output()
-        .expect("tcb start failed");
-
-    assert!(start_output.status.success());
-    let start_json: serde_json::Value = serde_json::from_slice(&start_output.stdout).unwrap();
-    let handle = start_json["handle"].as_str().unwrap();
-
-    // Wait for completion (needs enough time for content stabilization)
-    std::thread::sleep(std::time::Duration::from_secs(5));
-
-    // First poll seeds the snapshot for stabilization detection
-    let _ = Command::new(&tcb)
-        .args(["poll", handle])
-        .output()
-        .expect("first poll failed");
-
-    std::thread::sleep(std::time::Duration::from_millis(200));
-
-    // Second poll detects completion (content stable since first poll)
-    let poll_output = Command::new(&tcb)
-        .args(["poll", handle])
-        .output()
-        .expect("tcb poll failed");
-    assert!(poll_output.status.success());
-    let poll_json: serde_json::Value = serde_json::from_slice(&poll_output.stdout).unwrap();
-    assert_eq!(poll_json["status"], "completed");
-
-    // Await should return immediately with cached result.
-    // Note: the redaction heuristic scanner compiles ~20 regexes on first
-    // invocation, which takes ~3-5s in debug builds. Use a generous timeout
-    // to avoid flakes on slow CI machines.
-    let start = std::time::Instant::now();
-    let await_output = Command::new(&tcb)
-        .args(["await", handle, "--timeout", "30"])
-        .output()
-        .expect("tcb await failed");
-    let elapsed = start.elapsed();
-
-    assert!(
-        await_output.status.success(),
-        "tcb await failed: {}",
-        String::from_utf8_lossy(&await_output.stderr)
-    );
-    assert!(
-        elapsed.as_secs() < 25,
-        "await on completed command should return quickly, took {}s",
-        elapsed.as_secs()
-    );
-
-    let json: serde_json::Value = serde_json::from_slice(&await_output.stdout).unwrap();
+    let json = results[1].json();
     assert_eq!(json["status"], "completed");
-    assert!(
-        json["diff"].as_str().is_some(),
-        "completed await should have diff, got: {json}"
-    );
+    assert!(json["diff"].as_str().is_some(), "completed await should have diff");
 
-    // Cleanup
-    let _ = Command::new(&tcb)
-        .args(["cancel", handle])
-        .output();
+    assert!(
+        results[1].elapsed_ms < 25000,
+        "await on completed command should return quickly, took {}ms",
+        results[1].elapsed_ms
+    );
 }
 
 #[test]
 fn test_cancel_running_command() {
-    let ts = setup_test_session();
-    let pane1 = &ts.pane1;
-    let tcb = tcb_bin();
+    let results = docker_test(&[
+        TestStep::Tcb(&["mark", "test-cancel-run", "--pane", "$PANE1"]),
+        TestStep::Shell("HANDLE=$(/usr/local/bin/tcb start test-cancel-run 'sleep 60' | jq -r .handle)"),
+        TestStep::Sleep(500),
+        TestStep::Tcb(&["cancel", "$HANDLE"]),
+        TestStep::Tcb(&["poll", "$HANDLE"]),
+    ]);
 
-    Command::new(&tcb)
-        .args(["mark", "test-cancel-run", "--pane", pane1])
-        .output()
-        .unwrap();
-
-    let start_output = Command::new(&tcb)
-        .args(["start", "test-cancel-run", "sleep 60"])
-        .output()
-        .expect("tcb start failed");
-
-    assert!(start_output.status.success());
-    let start_json: serde_json::Value = serde_json::from_slice(&start_output.stdout).unwrap();
-    let handle = start_json["handle"].as_str().unwrap();
-
-    // Wait a bit then cancel
-    std::thread::sleep(std::time::Duration::from_millis(500));
-
-    let cancel_output = Command::new(&tcb)
-        .args(["cancel", handle])
-        .output()
-        .expect("tcb cancel failed");
-
-    assert!(
-        cancel_output.status.success(),
-        "tcb cancel failed: {}",
-        String::from_utf8_lossy(&cancel_output.stderr)
-    );
-    let cancel_json: serde_json::Value = serde_json::from_slice(&cancel_output.stdout).unwrap();
+    results[0].assert_success();
+    // cancel
+    results[1].assert_success();
+    let cancel_json = results[1].json();
     assert_eq!(cancel_json["status"], "cancelled");
-    // Cancel response should have diff field (may be null)
     assert!(cancel_json.get("diff").is_some(), "cancel should have diff field");
 
-    // Poll same handle — should still be cancelled
-    let poll_output = Command::new(&tcb)
-        .args(["poll", handle])
-        .output()
-        .expect("tcb poll failed");
-
-    assert!(poll_output.status.success());
-    let poll_json: serde_json::Value = serde_json::from_slice(&poll_output.stdout).unwrap();
+    // poll after cancel
+    results[2].assert_success();
+    let poll_json = results[2].json();
     assert_eq!(poll_json["status"], "cancelled");
 }
 
 #[test]
 fn test_cancel_nonexistent_handle() {
-    let tcb = tcb_bin();
+    let results = docker_tcb_test(&[
+        &["cancel", "nonexistent-handle-99999"],
+    ]);
 
-    let output = Command::new(&tcb)
-        .args(["cancel", "nonexistent-handle-99999"])
-        .output()
-        .expect("tcb cancel failed");
-
-    assert!(!output.status.success());
-    let stderr = String::from_utf8_lossy(&output.stderr);
+    results[0].assert_failure();
+    let stderr = &results[0].stderr;
     assert!(
         stderr.to_lowercase().contains("not found") || stderr.to_lowercase().contains("error"),
         "should report error for nonexistent handle, got: {stderr}"
@@ -201,34 +95,21 @@ fn test_cancel_nonexistent_handle() {
 
 #[test]
 fn test_run_still_works_after_refactor() {
-    let ts = setup_test_session();
-    let pane1 = &ts.pane1;
-    let tcb = tcb_bin();
+    let results = docker_tcb_test(&[
+        &["mark", "test-run-compat", "--pane", "$PANE1"],
+        &["run", "test-run-compat", "echo compat_check"],
+    ]);
 
-    Command::new(&tcb)
-        .args(["mark", "test-run-compat", "--pane", pane1])
-        .output()
-        .unwrap();
+    results[0].assert_success();
+    results[1].assert_success();
 
-    let output = Command::new(&tcb)
-        .args(["run", "test-run-compat", "echo compat_check"])
-        .output()
-        .expect("tcb run failed");
-
-    assert!(
-        output.status.success(),
-        "tcb run failed: {}",
-        String::from_utf8_lossy(&output.stderr)
-    );
-
-    let json: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+    let json = results[1].json();
     assert_eq!(json["status"], "completed");
     let diff = json["diff"].as_str().unwrap();
     assert!(
         diff.contains("compat_check"),
         "diff should contain compat_check, got: {diff}"
     );
-    // Verify new JSON format has expected fields, not old ones
     assert!(json.get("diff").is_some(), "should have diff field");
     assert!(json.get("before").is_some(), "should have before field");
     assert!(json.get("after").is_some(), "should have after field");

@@ -106,7 +106,7 @@ fn discover_environments() -> Vec<String> {
         .filter_map(|e| e.ok())
         .filter_map(|e| {
             let name = e.file_name().to_string_lossy().to_string();
-            if name.starts_with("Dockerfile.") && name != "Dockerfile.base" {
+            if name.starts_with("Dockerfile.") && name != "Dockerfile.base" && name != "Dockerfile.integration" {
                 Some(name.strip_prefix("Dockerfile.").unwrap().to_string())
             } else {
                 None

@@ -1,88 +1,54 @@
-use crate::helpers::*;
-use std::process::Command;
+use crate::docker::*;
 
 #[test]
 fn test_run_echo() {
-    let ts = setup_test_session();
-    let pane1 = &ts.pane1;
-    let tcb = tcb_bin();
+    let results = docker_tcb_test(&[
+        &["mark", "test-run-echo", "--pane", "$PANE1"],
+        &["run", "test-run-echo", "echo hello_world"],
+    ]);
 
-    // Register pane
-    Command::new(&tcb)
-        .args(["mark", "test-run-echo", "--pane", pane1])
-        .output()
-        .unwrap();
+    results[0].assert_success();
+    results[1].assert_success();
 
-    // Run a command
-    let output = Command::new(&tcb)
-        .args(["run", "test-run-echo", "echo hello_world"])
-        .output()
-        .expect("tcb run failed");
-
-    assert!(
-        output.status.success(),
-        "tcb run failed: {}",
-        String::from_utf8_lossy(&output.stderr)
-    );
-    let json: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+    let json = results[1].json();
     assert_eq!(json["status"], "completed");
-    assert!(
-        json["diff"].as_str().is_some(),
-        "response should have a diff field, got: {json}"
-    );
-    let diff = json["diff"].as_str().unwrap();
+    let diff = json["diff"].as_str().expect("should have diff field");
     assert!(
         diff.contains("hello_world"),
         "diff should contain hello_world, got: {diff}"
     );
-    // Verify new fields exist, old fields do not
     assert!(json.get("before").is_some(), "should have before field");
     assert!(json.get("after").is_some(), "should have after field");
     assert!(json.get("elapsed").is_some(), "should have elapsed field");
     assert!(json.get("exit_code").is_none(), "should not have exit_code field");
     assert!(json.get("mode").is_none(), "should not have mode field");
     assert!(json.get("output").is_none(), "should not have output field");
-
 }
 
 #[test]
 fn test_run_multiline_output() {
-    let ts = setup_test_session();
-    let pane1 = &ts.pane1;
-    let tcb = tcb_bin();
+    let results = docker_tcb_test(&[
+        &["mark", "test-run-ml", "--pane", "$PANE1"],
+        &["run", "test-run-ml", "printf 'line1\\nline2\\nline3\\n'"],
+    ]);
 
-    Command::new(&tcb)
-        .args(["mark", "test-run-ml", "--pane", pane1])
-        .output()
-        .unwrap();
-
-    let output = Command::new(&tcb)
-        .args(["run", "test-run-ml", "printf 'line1\\nline2\\nline3\\n'"])
-        .output()
-        .expect("tcb run failed");
-
-    assert!(output.status.success());
-    let json: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+    results[1].assert_success();
+    let json = results[1].json();
     let diff = json["diff"].as_str().unwrap();
     assert!(diff.contains("line1"), "diff should contain line1, got: {diff}");
     assert!(diff.contains("line2"), "diff should contain line2, got: {diff}");
     assert!(diff.contains("line3"), "diff should contain line3, got: {diff}");
-
 }
 
 #[test]
 fn test_run_refuses_unregistered_pane() {
-    let tcb = tcb_bin();
+    let results = docker_tcb_test(&[
+        &["run", "nonexistent-pane", "echo hi"],
+    ]);
 
-    let output = Command::new(&tcb)
-        .args(["run", "nonexistent-pane", "echo hi"])
-        .output()
-        .expect("tcb run failed");
-
-    assert!(!output.status.success());
-    let stderr = String::from_utf8_lossy(&output.stderr);
+    results[0].assert_failure();
     assert!(
-        stderr.contains("not registered") || stderr.contains("not found"),
-        "should reject unregistered pane, got: {stderr}"
+        results[0].stderr.contains("not registered") || results[0].stderr.contains("not found"),
+        "should reject unregistered pane, got: {}", results[0].stderr
     );
 }

@@ -1,71 +1,51 @@
-use crate::helpers::*;
-use std::process::Command;
+use crate::docker::*;
 
-/// Regression test: tcb mark/unmark/init/uninit stdout must be pure JSON.
-/// No send_keys text, eval commands, or other output may appear in stdout.
 #[test]
 fn test_mark_output_is_pure_json() {
-    let ts = setup_test_session();
-    let pane1 = &ts.pane1;
-    let tcb = tcb_bin();
-
-    // Clean up any stale codeword from a previous failed run
-    let _ = Command::new(&tcb)
-        .args(["unmark", "jsontest"])
-        .output();
+    let results = docker_test(&[
+        // Clean up any stale codeword
+        TestStep::Shell("/usr/local/bin/tcb unmark jsontest 2>/dev/null || true"),
+        TestStep::Tcb(&["mark", "jsontest", "--pane", "$PANE1"]),
+        TestStep::Tcb(&["unmark", "jsontest"]),
+    ]);
 
     // Mark
-    let output = Command::new(&tcb)
-        .args(["mark", "jsontest", "--pane", pane1])
-        .output()
-        .expect("tcb mark failed");
-    assert!(output.status.success(), "mark failed: {}", String::from_utf8_lossy(&output.stderr));
-    let stdout = String::from_utf8_lossy(&output.stdout);
-    let parsed: serde_json::Value = serde_json::from_str(stdout.trim())
+    results[0].assert_success();
+    let stdout = &results[0].stdout;
+    let trimmed = stdout.trim();
+    let parsed: serde_json::Value = serde_json::from_str(trimmed)
         .unwrap_or_else(|e| panic!("mark stdout is not pure JSON: {e}\nGot: {stdout}"));
     assert_eq!(parsed["status"], "marked");
-    // Verify no extra content beyond the JSON object
-    let trimmed = stdout.trim();
     assert!(
         trimmed.starts_with('{') && trimmed.ends_with('}'),
         "mark stdout has content outside JSON object:\n{stdout}"
     );
 
     // Unmark
-    let output = Command::new(&tcb)
-        .args(["unmark", "jsontest"])
-        .output()
-        .expect("tcb unmark failed");
-    assert!(output.status.success());
-    let stdout = String::from_utf8_lossy(&output.stdout);
+    results[1].assert_success();
+    let stdout = &results[1].stdout;
     let _: serde_json::Value = serde_json::from_str(stdout.trim())
         .unwrap_or_else(|e| panic!("unmark stdout is not pure JSON: {e}\nGot: {stdout}"));
 }
 
 #[test]
 fn test_mark_and_unmark() {
-    let ts = setup_test_session();
-    let pane1 = &ts.pane1;
-    let tcb = tcb_bin();
+    let results = docker_test(&[
+        TestStep::Tcb(&["mark", "infra", "--pane", "$PANE1"]),
+        TestStep::Tcb(&["list"]),
+        TestStep::Tcb(&["unmark", "infra"]),
+        TestStep::Tcb(&["list"]),
+    ]);
 
-    // Mark pane1 as "infra"
-    let output = Command::new(&tcb)
-        .args(["mark", "infra", "--pane", pane1])
-        .output()
-        .expect("tcb mark failed");
-    assert!(
-        output.status.success(),
-        "mark failed: {}",
-        String::from_utf8_lossy(&output.stderr)
-    );
-
-    let json: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+    // Mark
+    results[0].assert_success();
+    let json = results[0].json();
     assert_eq!(json["status"], "marked");
     assert_eq!(json["name"], "infra");
 
-    // Verify it shows up in list
-    let output = Command::new(&tcb).args(["list"]).output().unwrap();
-    let json: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+    // List should contain "infra"
+    results[1].assert_success();
+    let json = results[1].json();
     let panes = json["panes"].as_array().unwrap();
     assert!(
         panes.iter().any(|p| p["name"] == "infra"),
@@ -73,15 +53,11 @@ fn test_mark_and_unmark() {
     );
 
     // Unmark
-    let output = Command::new(&tcb)
-        .args(["unmark", "infra"])
-        .output()
-        .expect("tcb unmark failed");
-    assert!(output.status.success());
+    results[2].assert_success();
 
-    // Verify it's gone
-    let output = Command::new(&tcb).args(["list"]).output().unwrap();
-    let json: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+    // List should not contain "infra"
+    results[3].assert_success();
+    let json = results[3].json();
     let panes = json["panes"].as_array().unwrap();
     assert!(
         !panes.iter().any(|p| p["name"] == "infra"),
@@ -91,27 +67,15 @@ fn test_mark_and_unmark() {
 
 #[test]
 fn test_mark_duplicate_codeword_fails() {
-    let ts = setup_test_session();
-    let pane1 = &ts.pane1;
-    let pane2 = &ts.pane2;
-    let tcb = tcb_bin();
+    let results = docker_test(&[
+        TestStep::Tcb(&["mark", "web", "--pane", "$PANE1"]),
+        TestStep::Tcb(&["mark", "web", "--pane", "$PANE2"]),
+    ]);
 
-    // Mark pane1 as "web"
-    Command::new(&tcb)
-        .args(["mark", "web", "--pane", pane1])
-        .output()
-        .expect("first mark failed");
-
-    // Try to mark pane2 with same codeword
-    let output = Command::new(&tcb)
-        .args(["mark", "web", "--pane", pane2])
-        .output()
-        .expect("second mark failed");
-
-    assert!(!output.status.success(), "duplicate codeword should fail");
-    let stderr = String::from_utf8_lossy(&output.stderr);
+    results[0].assert_success();
+    results[1].assert_failure();
     assert!(
-        stderr.contains("already in use"),
-        "should mention codeword conflict: {stderr}"
+        results[1].stderr.contains("already in use"),
+        "should mention codeword conflict: {}", results[1].stderr
     );
 }

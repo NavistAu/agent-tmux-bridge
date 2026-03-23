@@ -1,26 +1,15 @@
-use crate::helpers::*;
-use std::process::Command;
+use crate::docker::*;
 
 #[test]
 fn test_read_registered_pane() {
-    let ts = setup_test_session();
-    let pane1 = &ts.pane1;
-    let tcb = tcb_bin();
+    let results = docker_tcb_test(&[
+        &["mark", "test-read", "--pane", "$PANE1"],
+        &["read", "test-read"],
+    ]);
 
-    // Register pane
-    Command::new(&tcb)
-        .args(["mark", "test-read", "--pane", pane1])
-        .output()
-        .unwrap();
-
-    // Read it
-    let output = Command::new(&tcb)
-        .args(["read", "test-read"])
-        .output()
-        .expect("tcb read failed");
-
-    assert!(output.status.success());
-    let json: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+    results[0].assert_success();
+    results[1].assert_success();
+    let json = results[1].json();
     assert_eq!(json["pane"]["name"], "test-read");
     assert!(json["output"].is_string());
     assert!(json["lines"].is_number());
