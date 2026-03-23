@@ -74,242 +74,237 @@ fn store_secret(tcb: &PathBuf, name: &str, pane: &str, value: &str) -> std::proc
         .expect("store failed")
 }
 
+/// All vault tests are combined into a single test function to avoid parallel
+/// execution conflicts. They all share the same socket path (`/tmp/tcb-vault-{uid}.sock`),
+/// so running them concurrently causes interference (one test's start_vault removes
+/// another's socket, one test's stop_vault kills another's daemon, etc.).
 #[test]
-fn test_vault_store_and_list() {
-    let (session, pane1, _pane2) = setup_test_session();
+fn test_vault_operations() {
     let tcb = tcb_bin();
 
-    // Mark pane
-    Command::new(&tcb)
-        .args(["mark", "vault-sl", "--pane", &pane1])
-        .output()
-        .unwrap();
+    // === list_when_not_running (before starting daemon) ===
+    {
+        // Make sure vault is NOT running by removing any stale socket
+        let _ = std::fs::remove_file(vault_socket_path());
 
+        let output = Command::new(&tcb)
+            .args(["vault", "list"])
+            .output()
+            .expect("[list_when_not_running] vault list failed");
+
+        assert!(output.status.success(), "[list_when_not_running] list command failed");
+        let json: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+        assert_eq!(json["vault_running"], false, "[list_when_not_running] vault should not be running");
+        let secrets = json["secrets"].as_array().unwrap();
+        assert!(secrets.is_empty(), "[list_when_not_running] secrets should be empty when vault not running");
+
+        eprintln!("  [PASS] list_when_not_running");
+    }
+
+    let (session, pane1, _pane2) = setup_test_session();
+
+    // Start ONE daemon for all remaining operations
     let vault = start_vault();
 
-    // Store a secret
-    let output = store_secret(&tcb, "my-secret", "vault-sl", "hunter2");
-    assert!(
-        output.status.success(),
-        "store failed: {}",
-        String::from_utf8_lossy(&output.stderr)
-    );
-    let json: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
-    assert_eq!(json["status"], "stored");
+    // === store_and_list ===
+    {
+        Command::new(&tcb)
+            .args(["mark", "vault-sl", "--pane", &pane1])
+            .output()
+            .unwrap();
 
-    // List secrets
-    let output = Command::new(&tcb)
-        .args(["vault", "list"])
-        .output()
-        .expect("list failed");
-    assert!(output.status.success());
-    let json: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
-    assert_eq!(json["vault_running"], true);
-    let secrets = json["secrets"].as_array().unwrap();
-    assert!(
-        secrets.iter().any(|s| s["name"] == "my-secret"),
-        "secret should appear in list, got: {secrets:?}"
-    );
+        let output = store_secret(&tcb, "my-secret", "vault-sl", "hunter2");
+        assert!(
+            output.status.success(),
+            "[store_and_list] store failed: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        let json: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+        assert_eq!(json["status"], "stored", "[store_and_list] store response should have status=stored");
 
-    // Purge it
-    let output = Command::new(&tcb)
-        .args(["vault", "purge", "my-secret"])
-        .output()
-        .expect("purge failed");
-    assert!(output.status.success());
-    let json: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
-    assert_eq!(json["status"], "purged");
+        let output = Command::new(&tcb)
+            .args(["vault", "list"])
+            .output()
+            .expect("[store_and_list] list failed");
+        assert!(output.status.success(), "[store_and_list] list command failed");
+        let json: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+        assert_eq!(json["vault_running"], true, "[store_and_list] vault should be running");
+        let secrets = json["secrets"].as_array().unwrap();
+        assert!(
+            secrets.iter().any(|s| s["name"] == "my-secret"),
+            "[store_and_list] secret should appear in list, got: {secrets:?}"
+        );
 
-    stop_vault(vault);
-    teardown_test_session(&session);
-}
+        // Purge the secret we just stored
+        let output = Command::new(&tcb)
+            .args(["vault", "purge", "my-secret"])
+            .output()
+            .expect("[store_and_list] purge failed");
+        assert!(output.status.success(), "[store_and_list] purge failed");
+        let json: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+        assert_eq!(json["status"], "purged", "[store_and_list] purge response should have status=purged");
 
-#[test]
-fn test_vault_store_and_redact() {
-    let (session, pane1, _pane2) = setup_test_session();
-    let tcb = tcb_bin();
+        eprintln!("  [PASS] store_and_list");
+    }
 
-    // Mark pane
-    Command::new(&tcb)
-        .args(["mark", "vault-rd", "--pane", &pane1])
-        .output()
-        .unwrap();
+    // === store_and_redact ===
+    {
+        Command::new(&tcb)
+            .args(["mark", "vault-rd", "--pane", &pane1])
+            .output()
+            .unwrap();
 
-    let vault = start_vault();
+        let output = store_secret(&tcb, "api-key", "vault-rd", "SUPERSECRET42");
+        assert!(
+            output.status.success(),
+            "[store_and_redact] store failed: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
 
-    // Store a secret
-    let output = store_secret(&tcb, "api-key", "vault-rd", "SUPERSECRET42");
-    assert!(
-        output.status.success(),
-        "store failed: {}",
-        String::from_utf8_lossy(&output.stderr)
-    );
+        let output = Command::new(&tcb)
+            .args(["run", "vault-rd", "echo SUPERSECRET42"])
+            .output()
+            .expect("[store_and_redact] tcb run failed");
 
-    // Run a command that echoes the secret value
-    let output = Command::new(&tcb)
-        .args(["run", "vault-rd", "echo SUPERSECRET42"])
-        .output()
-        .expect("tcb run failed");
+        assert!(
+            output.status.success(),
+            "[store_and_redact] tcb run failed: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        let json: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+        let diff = json["diff"].as_str().unwrap();
+        assert!(
+            diff.contains("[REDACTED:api-key]"),
+            "[store_and_redact] diff should contain [REDACTED:api-key], got: {diff}"
+        );
+        assert!(
+            !diff.contains("SUPERSECRET42"),
+            "[store_and_redact] diff should NOT contain the secret value, got: {diff}"
+        );
 
-    assert!(
-        output.status.success(),
-        "tcb run failed: {}",
-        String::from_utf8_lossy(&output.stderr)
-    );
-    let json: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
-    let diff = json["diff"].as_str().unwrap();
-    assert!(
-        diff.contains("[REDACTED:api-key]"),
-        "diff should contain [REDACTED:api-key], got: {diff}"
-    );
-    assert!(
-        !diff.contains("SUPERSECRET42"),
-        "diff should NOT contain the secret value, got: {diff}"
-    );
+        // Clean up this secret
+        let _ = Command::new(&tcb)
+            .args(["vault", "purge", "api-key"])
+            .output();
 
-    stop_vault(vault);
-    teardown_test_session(&session);
-}
+        eprintln!("  [PASS] store_and_redact");
+    }
 
-#[test]
-fn test_vault_send() {
-    let (session, pane1, _pane2) = setup_test_session();
-    let tcb = tcb_bin();
+    // === vault_send ===
+    {
+        Command::new(&tcb)
+            .args(["mark", "vault-snd", "--pane", &pane1])
+            .output()
+            .unwrap();
 
-    // Mark pane
-    Command::new(&tcb)
-        .args(["mark", "vault-snd", "--pane", &pane1])
-        .output()
-        .unwrap();
+        let output = store_secret(&tcb, "send-secret", "vault-snd", "mysecretvalue");
+        assert!(output.status.success(), "[vault_send] store failed");
 
-    let vault = start_vault();
+        let output = Command::new(&tcb)
+            .args(["vault", "send", "send-secret", "vault-snd"])
+            .output()
+            .expect("[vault_send] vault send failed");
+        assert!(
+            output.status.success(),
+            "[vault_send] vault send failed: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        let json: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+        assert_eq!(json["status"], "sent", "[vault_send] send response should have status=sent");
 
-    // Store a secret
-    let output = store_secret(&tcb, "send-secret", "vault-snd", "mysecretvalue");
-    assert!(output.status.success());
+        // Clean up
+        let _ = Command::new(&tcb)
+            .args(["vault", "purge", "send-secret"])
+            .output();
 
-    // Send the secret to the pane
-    let output = Command::new(&tcb)
-        .args(["vault", "send", "send-secret", "vault-snd"])
-        .output()
-        .expect("vault send failed");
-    assert!(
-        output.status.success(),
-        "vault send failed: {}",
-        String::from_utf8_lossy(&output.stderr)
-    );
-    let json: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
-    assert_eq!(json["status"], "sent");
+        eprintln!("  [PASS] vault_send");
+    }
 
-    stop_vault(vault);
-    teardown_test_session(&session);
-}
+    // === vault_status_shows_secrets ===
+    {
+        Command::new(&tcb)
+            .args(["mark", "vault-st", "--pane", &pane1])
+            .output()
+            .unwrap();
 
-#[test]
-fn test_vault_list_when_not_running() {
-    let tcb = tcb_bin();
+        let output = store_secret(&tcb, "status-secret", "vault-st", "secretval");
+        assert!(output.status.success(), "[vault_status] store failed");
 
-    // Make sure vault is NOT running by removing any stale socket
-    let _ = std::fs::remove_file(vault_socket_path());
+        let output = Command::new(&tcb)
+            .args(["status", "vault-st"])
+            .output()
+            .expect("[vault_status] tcb status failed");
+        assert!(
+            output.status.success(),
+            "[vault_status] tcb status failed: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        let json: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+        assert_eq!(json["vault_running"], true, "[vault_status] vault should be running");
+        let secrets = json["secrets_available"].as_array().unwrap();
+        assert!(
+            secrets.iter().any(|s| s == "status-secret"),
+            "[vault_status] status should show secret name, got: {secrets:?}"
+        );
 
-    let output = Command::new(&tcb)
-        .args(["vault", "list"])
-        .output()
-        .expect("vault list failed");
+        // Clean up
+        let _ = Command::new(&tcb)
+            .args(["vault", "purge", "status-secret"])
+            .output();
 
-    assert!(output.status.success());
-    let json: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
-    assert_eq!(json["vault_running"], false);
-    let secrets = json["secrets"].as_array().unwrap();
-    assert!(secrets.is_empty(), "secrets should be empty when vault not running");
-}
+        eprintln!("  [PASS] vault_status_shows_secrets");
+    }
 
-#[test]
-fn test_vault_purge_all() {
-    let (session, pane1, _pane2) = setup_test_session();
-    let tcb = tcb_bin();
+    // === purge_all (run last since it clears everything) ===
+    {
+        Command::new(&tcb)
+            .args(["mark", "vault-pa", "--pane", &pane1])
+            .output()
+            .unwrap();
 
-    Command::new(&tcb)
-        .args(["mark", "vault-pa", "--pane", &pane1])
-        .output()
-        .unwrap();
+        let output = store_secret(&tcb, "secret-one", "vault-pa", "val1");
+        assert!(output.status.success(), "[purge_all] store secret-one failed");
+        let output = store_secret(&tcb, "secret-two", "vault-pa", "val2");
+        assert!(output.status.success(), "[purge_all] store secret-two failed");
 
-    let vault = start_vault();
+        // Verify both are listed
+        let output = Command::new(&tcb)
+            .args(["vault", "list"])
+            .output()
+            .unwrap();
+        let json: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+        assert_eq!(
+            json["secrets"].as_array().unwrap().len(),
+            2,
+            "[purge_all] should have 2 secrets before purge"
+        );
 
-    // Store two secrets
-    let output = store_secret(&tcb, "secret-one", "vault-pa", "val1");
-    assert!(output.status.success());
-    let output = store_secret(&tcb, "secret-two", "vault-pa", "val2");
-    assert!(output.status.success());
+        // Purge all
+        let output = Command::new(&tcb)
+            .args(["vault", "purge", "--all"])
+            .output()
+            .expect("[purge_all] purge --all failed");
+        assert!(
+            output.status.success(),
+            "[purge_all] purge --all failed: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        let json: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+        assert_eq!(json["status"], "purged", "[purge_all] purge response should have status=purged");
 
-    // Verify both are listed
-    let output = Command::new(&tcb)
-        .args(["vault", "list"])
-        .output()
-        .unwrap();
-    let json: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
-    assert_eq!(json["secrets"].as_array().unwrap().len(), 2);
+        // Verify list is empty
+        let output = Command::new(&tcb)
+            .args(["vault", "list"])
+            .output()
+            .unwrap();
+        let json: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+        let secrets = json["secrets"].as_array().unwrap();
+        assert!(secrets.is_empty(), "[purge_all] secrets should be empty after purge --all");
 
-    // Purge all
-    let output = Command::new(&tcb)
-        .args(["vault", "purge", "--all"])
-        .output()
-        .expect("purge --all failed");
-    assert!(
-        output.status.success(),
-        "purge --all failed: {}",
-        String::from_utf8_lossy(&output.stderr)
-    );
-    let json: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
-    assert_eq!(json["status"], "purged");
+        eprintln!("  [PASS] purge_all");
+    }
 
-    // Verify list is empty
-    let output = Command::new(&tcb)
-        .args(["vault", "list"])
-        .output()
-        .unwrap();
-    let json: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
-    let secrets = json["secrets"].as_array().unwrap();
-    assert!(secrets.is_empty(), "secrets should be empty after purge --all");
-
-    stop_vault(vault);
-    teardown_test_session(&session);
-}
-
-#[test]
-fn test_vault_status_shows_secrets() {
-    let (session, pane1, _pane2) = setup_test_session();
-    let tcb = tcb_bin();
-
-    Command::new(&tcb)
-        .args(["mark", "vault-st", "--pane", &pane1])
-        .output()
-        .unwrap();
-
-    let vault = start_vault();
-
-    // Store a secret
-    let output = store_secret(&tcb, "status-secret", "vault-st", "secretval");
-    assert!(output.status.success());
-
-    // Check status
-    let output = Command::new(&tcb)
-        .args(["status", "vault-st"])
-        .output()
-        .expect("tcb status failed");
-    assert!(
-        output.status.success(),
-        "tcb status failed: {}",
-        String::from_utf8_lossy(&output.stderr)
-    );
-    let json: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
-    assert_eq!(json["vault_running"], true);
-    let secrets = json["secrets_available"].as_array().unwrap();
-    assert!(
-        secrets.iter().any(|s| s == "status-secret"),
-        "status should show secret name, got: {secrets:?}"
-    );
-
+    // Stop daemon and clean up
     stop_vault(vault);
     teardown_test_session(&session);
 }

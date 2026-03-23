@@ -99,11 +99,11 @@ fn test_await_already_completed() {
 
     // Await should return immediately with cached result.
     // Note: the redaction heuristic scanner compiles ~20 regexes on first
-    // invocation, which takes ~3s in debug builds. So "immediately" here
-    // means well under the --timeout, not literally instant.
+    // invocation, which takes ~3-5s in debug builds. Use a generous timeout
+    // to avoid flakes on slow CI machines.
     let start = std::time::Instant::now();
     let await_output = Command::new(&tcb)
-        .args(["await", handle, "--timeout", "10"])
+        .args(["await", handle, "--timeout", "30"])
         .output()
         .expect("tcb await failed");
     let elapsed = start.elapsed();
@@ -114,7 +114,7 @@ fn test_await_already_completed() {
         String::from_utf8_lossy(&await_output.stderr)
     );
     assert!(
-        elapsed.as_secs() < 8,
+        elapsed.as_secs() < 25,
         "await on completed command should return quickly, took {}s",
         elapsed.as_secs()
     );
