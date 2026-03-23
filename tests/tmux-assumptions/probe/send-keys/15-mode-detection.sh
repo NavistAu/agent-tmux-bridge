@@ -46,9 +46,10 @@ else
     detected_mode="unknown"
 fi
 
-# Clean up: remove the typed characters
-# If we were in insert mode: "A123" is on the line, need 4 backspaces
-# If we were in normal mode: "123" is on the line (A was a command), need 3 backspaces
+# Clean up: remove the typed characters and end in insert mode.
+# In both cases we're now in insert mode (either we were already, or A entered it).
+# insert mode: "A123" on line, 4 backspaces
+# normal→insert: "123" on line, 3 backspaces
 if [ "$detected_mode" = "insert" ]; then
     send_keys_raw "$PROBE_PANE" BSpace BSpace BSpace BSpace
 else
@@ -62,8 +63,11 @@ wait_stable "$PROBE_PANE" 2000
 final="$(capture_pane)"
 cleanup_diff="$(compute_diff "$before" "$final")"
 
-# Did cleanup restore original state?
-if [ -z "$cleanup_diff" ]; then
+# Did cleanup restore buffer content? Compare everything except the last line
+# (status bar) since mode change legitimately changes it.
+before_content="$(echo "$before" | sed '$d')"
+final_content="$(echo "$final" | sed '$d')"
+if [ "$before_content" = "$final_content" ]; then
     cleanup_ok="true"
 else
     cleanup_ok="false"
