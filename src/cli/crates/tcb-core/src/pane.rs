@@ -184,7 +184,7 @@ mod tests {
 
     #[test]
     fn test_parse_pane_list_basic() {
-        let input = "main:0.0\tbash\t/home/user\t120\t40\t*\nmain:0.1\tvim\t/home/user/src\t120\t40\t\n";
+        let input = "main:0.0\tbash\t/home/user\t120\t40\t*\t%0\nmain:0.1\tvim\t/home/user/src\t120\t40\t\t%1\n";
         let panes = parse_pane_list(input);
         assert_eq!(panes.len(), 2);
         assert_eq!(panes[0].id, "main:0.0");
@@ -204,7 +204,7 @@ mod tests {
     #[test]
     fn test_parse_pane_list_malformed_lines_skipped() {
         let input =
-            "main:0.0\tbash\t/home\t120\t40\t*\nbad line\nmain:0.1\tvim\t/src\t80\t24\t\n";
+            "main:0.0\tbash\t/home\t120\t40\t*\t%0\nbad line\nmain:0.1\tvim\t/src\t80\t24\t\t%1\n";
         let panes = parse_pane_list(input);
         assert_eq!(panes.len(), 2);
     }
