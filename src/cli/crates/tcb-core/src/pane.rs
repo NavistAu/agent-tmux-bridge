@@ -1,4 +1,3 @@
-use crate::capture;
 use crate::error::{Result, TcbError};
 use crate::output::PaneInfo;
 use crate::tmux;
@@ -70,9 +69,9 @@ pub fn list_panes() -> Result<Vec<PaneInfo>> {
         let locked = tmux::get_pane_option(&raw.id, TCB_LOCK_OPTION).unwrap_or(None);
 
         let host = extract_hostname(&raw.id).unwrap_or_default();
-        let mode = capture::detect_mode(&raw.id)
-            .map(|m| m.as_str().to_string())
-            .unwrap_or_else(|_| "unknown".to_string());
+        // Mode detection removed — diff-based capture doesn't use modes.
+        // This field will be removed entirely in a later task.
+        let mode = "diff".to_string();
 
         panes.push(PaneInfo {
             name,
