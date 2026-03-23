@@ -8,7 +8,7 @@
 () {
   emulate -L zsh -o extended_glob
 
-  typeset -g POWERLEVEL9K_LEFT_PROMPT_ELEMENTS=(dir vcs)
+  typeset -g POWERLEVEL9K_LEFT_PROMPT_ELEMENTS=(vi_mode dir vcs)
   typeset -g POWERLEVEL9K_RIGHT_PROMPT_ELEMENTS=(status command_execution_time)
   typeset -g POWERLEVEL9K_PROMPT_ADD_NEWLINE=false
   typeset -g POWERLEVEL9K_TRANSIENT_PROMPT=always

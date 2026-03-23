@@ -74,8 +74,10 @@ fi
 insert_capture="$(capture_pane)"
 
 # Switch to normal mode
+# Note: tmux escape-time (default 500ms) delays Escape delivery.
+# We must wait longer than escape-time before capturing.
 send_keys_raw "$PROBE_PANE" Escape
-sleep 0.2
+sleep 0.8
 wait_stable "$PROBE_PANE" 2000
 
 normal_capture="$(capture_pane)"
