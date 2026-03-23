@@ -101,7 +101,8 @@ fn test_vault_operations() {
         eprintln!("  [PASS] list_when_not_running");
     }
 
-    let (session, pane1, _pane2) = setup_test_session();
+    let ts = setup_test_session();
+    let pane1 = &ts.pane1;
 
     // Start ONE daemon for all remaining operations
     let vault = start_vault();
@@ -109,7 +110,7 @@ fn test_vault_operations() {
     // === store_and_list ===
     {
         Command::new(&tcb)
-            .args(["mark", "vault-sl", "--pane", &pane1])
+            .args(["mark", "vault-sl", "--pane", pane1])
             .output()
             .unwrap();
 
@@ -150,7 +151,7 @@ fn test_vault_operations() {
     // === store_and_redact ===
     {
         Command::new(&tcb)
-            .args(["mark", "vault-rd", "--pane", &pane1])
+            .args(["mark", "vault-rd", "--pane", pane1])
             .output()
             .unwrap();
 
@@ -193,7 +194,7 @@ fn test_vault_operations() {
     // === vault_send ===
     {
         Command::new(&tcb)
-            .args(["mark", "vault-snd", "--pane", &pane1])
+            .args(["mark", "vault-snd", "--pane", pane1])
             .output()
             .unwrap();
 
@@ -223,7 +224,7 @@ fn test_vault_operations() {
     // === vault_status_shows_secrets ===
     {
         Command::new(&tcb)
-            .args(["mark", "vault-st", "--pane", &pane1])
+            .args(["mark", "vault-st", "--pane", pane1])
             .output()
             .unwrap();
 
@@ -258,7 +259,7 @@ fn test_vault_operations() {
     // === purge_all (run last since it clears everything) ===
     {
         Command::new(&tcb)
-            .args(["mark", "vault-pa", "--pane", &pane1])
+            .args(["mark", "vault-pa", "--pane", pane1])
             .output()
             .unwrap();
 
@@ -304,7 +305,6 @@ fn test_vault_operations() {
         eprintln!("  [PASS] purge_all");
     }
 
-    // Stop daemon and clean up
+    // Stop daemon — TestSession drop handles tmux cleanup
     stop_vault(vault);
-    teardown_test_session(&session);
 }

@@ -10,15 +10,41 @@ pub fn unique_session_name() -> String {
     format!("tcb-test-{pid}-{id}")
 }
 
-/// Create a test tmux session with two panes.
-/// Returns (session_name, pane1_id, pane2_id).
-pub fn setup_test_session() -> (String, String, String) {
-    let session = unique_session_name();
+/// RAII guard that kills the tmux session on drop (even on panic).
+pub struct TestSession {
+    pub session: String,
+    pub pane1: String,
+    pub pane2: String,
+}
 
-    // Kill any leftover session with this name
-    let _ = Command::new("tmux")
-        .args(["kill-session", "-t", &session])
-        .output();
+impl Drop for TestSession {
+    fn drop(&mut self) {
+        let _ = Command::new("tmux")
+            .args(["kill-session", "-t", &self.session])
+            .output();
+    }
+}
+
+/// Create a test tmux session with two panes.
+/// Returns a TestSession guard that auto-cleans on drop.
+pub fn setup_test_session() -> TestSession {
+    // Clean up any stale sessions from this PID
+    let pid = std::process::id();
+    let prefix = format!("tcb-test-{pid}-");
+    if let Ok(output) = Command::new("tmux")
+        .args(["list-sessions", "-F", "#{session_name}"])
+        .output()
+    {
+        for session in String::from_utf8_lossy(&output.stdout).lines() {
+            if session.starts_with(&prefix) {
+                let _ = Command::new("tmux")
+                    .args(["kill-session", "-t", session])
+                    .output();
+            }
+        }
+    }
+
+    let session = unique_session_name();
 
     // Create session (detached)
     let output = Command::new("tmux")
@@ -63,14 +89,11 @@ pub fn setup_test_session() -> (String, String, String) {
     // Small delay for shells to initialize
     std::thread::sleep(std::time::Duration::from_millis(500));
 
-    (session, panes[0].clone(), panes[1].clone())
-}
-
-/// Tear down a test tmux session.
-pub fn teardown_test_session(session: &str) {
-    let _ = Command::new("tmux")
-        .args(["kill-session", "-t", session])
-        .output();
+    TestSession {
+        session,
+        pane1: panes[0].clone(),
+        pane2: panes[1].clone(),
+    }
 }
 
 /// Get the path to the tcb binary (built by cargo).

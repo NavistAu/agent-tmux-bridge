@@ -3,7 +3,8 @@ use std::process::Command;
 
 #[test]
 fn test_list_returns_json_with_panes() {
-    let (session, _pane1, _pane2) = setup_test_session();
+    let ts = setup_test_session();
+    let session = &ts.session;
     let tcb = tcb_bin();
 
     let output = Command::new(&tcb)
@@ -27,13 +28,11 @@ fn test_list_returns_json_with_panes() {
             .any(|p| p["id"].as_str().unwrap().starts_with(&format!("{session}:"))),
         "should find test session panes"
     );
-
-    teardown_test_session(&session);
 }
 
 #[test]
 fn test_list_plain_shows_header() {
-    let (session, _pane1, _pane2) = setup_test_session();
+    let _ts = setup_test_session();
     let tcb = tcb_bin();
 
     let output = Command::new(&tcb)
@@ -44,6 +43,4 @@ fn test_list_plain_shows_header() {
     assert!(output.status.success());
     let stdout = String::from_utf8_lossy(&output.stdout);
     assert!(stdout.contains("PANE"), "plain output should have header");
-
-    teardown_test_session(&session);
 }

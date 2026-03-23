@@ -3,11 +3,12 @@ use std::process::Command;
 
 #[test]
 fn test_start_returns_handle_immediately() {
-    let (session, pane1, _pane2) = setup_test_session();
+    let ts = setup_test_session();
+    let pane1 = &ts.pane1;
     let tcb = tcb_bin();
 
     Command::new(&tcb)
-        .args(["mark", "test-start-imm", "--pane", &pane1])
+        .args(["mark", "test-start-imm", "--pane", pane1])
         .output()
         .unwrap();
 
@@ -44,16 +45,16 @@ fn test_start_returns_handle_immediately() {
     let _ = Command::new(&tcb)
         .args(["cancel", handle])
         .output();
-    teardown_test_session(&session);
 }
 
 #[test]
 fn test_start_poll_running() {
-    let (session, pane1, _pane2) = setup_test_session();
+    let ts = setup_test_session();
+    let pane1 = &ts.pane1;
     let tcb = tcb_bin();
 
     Command::new(&tcb)
-        .args(["mark", "test-poll-run", "--pane", &pane1])
+        .args(["mark", "test-poll-run", "--pane", pane1])
         .output()
         .unwrap();
 
@@ -86,16 +87,16 @@ fn test_start_poll_running() {
     let _ = Command::new(&tcb)
         .args(["cancel", handle])
         .output();
-    teardown_test_session(&session);
 }
 
 #[test]
 fn test_start_poll_completed() {
-    let (session, pane1, _pane2) = setup_test_session();
+    let ts = setup_test_session();
+    let pane1 = &ts.pane1;
     let tcb = tcb_bin();
 
     Command::new(&tcb)
-        .args(["mark", "test-poll-done", "--pane", &pane1])
+        .args(["mark", "test-poll-done", "--pane", pane1])
         .output()
         .unwrap();
 
@@ -146,16 +147,16 @@ fn test_start_poll_completed() {
     let _ = Command::new(&tcb)
         .args(["cancel", handle])
         .output();
-    teardown_test_session(&session);
 }
 
 #[test]
 fn test_start_plain_output() {
-    let (session, pane1, _pane2) = setup_test_session();
+    let ts = setup_test_session();
+    let pane1 = &ts.pane1;
     let tcb = tcb_bin();
 
     Command::new(&tcb)
-        .args(["mark", "test-start-plain", "--pane", &pane1])
+        .args(["mark", "test-start-plain", "--pane", pane1])
         .output()
         .unwrap();
 
@@ -187,7 +188,6 @@ fn test_start_plain_output() {
     let _ = Command::new(&tcb)
         .args(["cancel", trimmed])
         .output();
-    teardown_test_session(&session);
 }
 
 #[test]

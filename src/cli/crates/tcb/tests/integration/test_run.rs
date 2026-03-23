@@ -3,12 +3,13 @@ use std::process::Command;
 
 #[test]
 fn test_run_echo() {
-    let (session, pane1, _pane2) = setup_test_session();
+    let ts = setup_test_session();
+    let pane1 = &ts.pane1;
     let tcb = tcb_bin();
 
     // Register pane
     Command::new(&tcb)
-        .args(["mark", "test-run-echo", "--pane", &pane1])
+        .args(["mark", "test-run-echo", "--pane", pane1])
         .output()
         .unwrap();
 
@@ -42,16 +43,16 @@ fn test_run_echo() {
     assert!(json.get("mode").is_none(), "should not have mode field");
     assert!(json.get("output").is_none(), "should not have output field");
 
-    teardown_test_session(&session);
 }
 
 #[test]
 fn test_run_multiline_output() {
-    let (session, pane1, _pane2) = setup_test_session();
+    let ts = setup_test_session();
+    let pane1 = &ts.pane1;
     let tcb = tcb_bin();
 
     Command::new(&tcb)
-        .args(["mark", "test-run-ml", "--pane", &pane1])
+        .args(["mark", "test-run-ml", "--pane", pane1])
         .output()
         .unwrap();
 
@@ -67,7 +68,6 @@ fn test_run_multiline_output() {
     assert!(diff.contains("line2"), "diff should contain line2, got: {diff}");
     assert!(diff.contains("line3"), "diff should contain line3, got: {diff}");
 
-    teardown_test_session(&session);
 }
 
 #[test]

@@ -5,7 +5,8 @@ use std::process::Command;
 /// No send_keys text, eval commands, or other output may appear in stdout.
 #[test]
 fn test_mark_output_is_pure_json() {
-    let (session, pane1, _pane2) = setup_test_session();
+    let ts = setup_test_session();
+    let pane1 = &ts.pane1;
     let tcb = tcb_bin();
 
     // Clean up any stale codeword from a previous failed run
@@ -15,7 +16,7 @@ fn test_mark_output_is_pure_json() {
 
     // Mark
     let output = Command::new(&tcb)
-        .args(["mark", "jsontest", "--pane", &pane1])
+        .args(["mark", "jsontest", "--pane", pane1])
         .output()
         .expect("tcb mark failed");
     assert!(output.status.success(), "mark failed: {}", String::from_utf8_lossy(&output.stderr));
@@ -39,18 +40,17 @@ fn test_mark_output_is_pure_json() {
     let stdout = String::from_utf8_lossy(&output.stdout);
     let _: serde_json::Value = serde_json::from_str(stdout.trim())
         .unwrap_or_else(|e| panic!("unmark stdout is not pure JSON: {e}\nGot: {stdout}"));
-
-    teardown_test_session(&session);
 }
 
 #[test]
 fn test_mark_and_unmark() {
-    let (session, pane1, _pane2) = setup_test_session();
+    let ts = setup_test_session();
+    let pane1 = &ts.pane1;
     let tcb = tcb_bin();
 
     // Mark pane1 as "infra"
     let output = Command::new(&tcb)
-        .args(["mark", "infra", "--pane", &pane1])
+        .args(["mark", "infra", "--pane", pane1])
         .output()
         .expect("tcb mark failed");
     assert!(
@@ -87,24 +87,24 @@ fn test_mark_and_unmark() {
         !panes.iter().any(|p| p["name"] == "infra"),
         "should not find 'infra' after unmark"
     );
-
-    teardown_test_session(&session);
 }
 
 #[test]
 fn test_mark_duplicate_codeword_fails() {
-    let (session, pane1, pane2) = setup_test_session();
+    let ts = setup_test_session();
+    let pane1 = &ts.pane1;
+    let pane2 = &ts.pane2;
     let tcb = tcb_bin();
 
     // Mark pane1 as "web"
     Command::new(&tcb)
-        .args(["mark", "web", "--pane", &pane1])
+        .args(["mark", "web", "--pane", pane1])
         .output()
         .expect("first mark failed");
 
     // Try to mark pane2 with same codeword
     let output = Command::new(&tcb)
-        .args(["mark", "web", "--pane", &pane2])
+        .args(["mark", "web", "--pane", pane2])
         .output()
         .expect("second mark failed");
 
@@ -114,6 +114,4 @@ fn test_mark_duplicate_codeword_fails() {
         stderr.contains("already in use"),
         "should mention codeword conflict: {stderr}"
     );
-
-    teardown_test_session(&session);
 }

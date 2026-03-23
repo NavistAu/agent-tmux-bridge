@@ -3,12 +3,13 @@ use std::process::Command;
 
 #[test]
 fn test_send_text_appears_in_pane() {
-    let (session, pane1, _pane2) = setup_test_session();
+    let ts = setup_test_session();
+    let pane1 = &ts.pane1;
     let tcb = tcb_bin();
 
     // Register pane
     Command::new(&tcb)
-        .args(["mark", "test-send", "--pane", &pane1])
+        .args(["mark", "test-send", "--pane", pane1])
         .output()
         .unwrap();
 
@@ -37,6 +38,4 @@ fn test_send_text_appears_in_pane() {
         content.contains("TCB_SEND_TEST"),
         "sent text should appear in pane output, got: {content}"
     );
-
-    teardown_test_session(&session);
 }

@@ -3,11 +3,12 @@ use std::process::Command;
 
 #[test]
 fn test_await_blocks_until_completion() {
-    let (session, pane1, _pane2) = setup_test_session();
+    let ts = setup_test_session();
+    let pane1 = &ts.pane1;
     let tcb = tcb_bin();
 
     Command::new(&tcb)
-        .args(["mark", "test-await-blk", "--pane", &pane1])
+        .args(["mark", "test-await-blk", "--pane", pane1])
         .output()
         .unwrap();
 
@@ -55,16 +56,16 @@ fn test_await_blocks_until_completion() {
     let _ = Command::new(&tcb)
         .args(["cancel", handle])
         .output();
-    teardown_test_session(&session);
 }
 
 #[test]
 fn test_await_already_completed() {
-    let (session, pane1, _pane2) = setup_test_session();
+    let ts = setup_test_session();
+    let pane1 = &ts.pane1;
     let tcb = tcb_bin();
 
     Command::new(&tcb)
-        .args(["mark", "test-await-cached", "--pane", &pane1])
+        .args(["mark", "test-await-cached", "--pane", pane1])
         .output()
         .unwrap();
 
@@ -130,16 +131,16 @@ fn test_await_already_completed() {
     let _ = Command::new(&tcb)
         .args(["cancel", handle])
         .output();
-    teardown_test_session(&session);
 }
 
 #[test]
 fn test_cancel_running_command() {
-    let (session, pane1, _pane2) = setup_test_session();
+    let ts = setup_test_session();
+    let pane1 = &ts.pane1;
     let tcb = tcb_bin();
 
     Command::new(&tcb)
-        .args(["mark", "test-cancel-run", "--pane", &pane1])
+        .args(["mark", "test-cancel-run", "--pane", pane1])
         .output()
         .unwrap();
 
@@ -179,8 +180,6 @@ fn test_cancel_running_command() {
     assert!(poll_output.status.success());
     let poll_json: serde_json::Value = serde_json::from_slice(&poll_output.stdout).unwrap();
     assert_eq!(poll_json["status"], "cancelled");
-
-    teardown_test_session(&session);
 }
 
 #[test]
@@ -202,11 +201,12 @@ fn test_cancel_nonexistent_handle() {
 
 #[test]
 fn test_run_still_works_after_refactor() {
-    let (session, pane1, _pane2) = setup_test_session();
+    let ts = setup_test_session();
+    let pane1 = &ts.pane1;
     let tcb = tcb_bin();
 
     Command::new(&tcb)
-        .args(["mark", "test-run-compat", "--pane", &pane1])
+        .args(["mark", "test-run-compat", "--pane", pane1])
         .output()
         .unwrap();
 
@@ -236,6 +236,4 @@ fn test_run_still_works_after_refactor() {
     assert!(json.get("exit_code").is_none(), "should NOT have exit_code field");
     assert!(json.get("mode").is_none(), "should NOT have mode field");
     assert!(json.get("output").is_none(), "should NOT have output field");
-
-    teardown_test_session(&session);
 }

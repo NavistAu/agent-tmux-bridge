@@ -3,12 +3,16 @@ use std::process::Command;
 
 #[test]
 fn test_probe_returns_json() {
-    let (session, pane1, _pane2) = setup_test_session();
+    let ts = setup_test_session();
+    let pane1 = &ts.pane1;
     let tcb = tcb_bin();
+
+    // Clear signature cache so this probe calibrates fresh
+    let _ = std::fs::write("/tmp/tcb-signatures.json", r#"{"signatures":{}}"#);
 
     // Register pane
     Command::new(&tcb)
-        .args(["mark", "test-probe-json", "--pane", &pane1])
+        .args(["mark", "test-probe-json", "--pane", pane1])
         .output()
         .unwrap();
 
@@ -41,13 +45,12 @@ fn test_probe_returns_json() {
         json["calibrated"], true,
         "first probe should calibrate, got: {json}"
     );
-
-    teardown_test_session(&session);
 }
 
 #[test]
 fn test_probe_cached() {
-    let (session, pane1, _pane2) = setup_test_session();
+    let ts = setup_test_session();
+    let pane1 = &ts.pane1;
     let tcb = tcb_bin();
 
     // Clear signature cache (don't delete — other tests may race)
@@ -55,7 +58,7 @@ fn test_probe_cached() {
 
     // Register pane
     Command::new(&tcb)
-        .args(["mark", "test-probe-cached", "--pane", &pane1])
+        .args(["mark", "test-probe-cached", "--pane", pane1])
         .output()
         .unwrap();
 
@@ -90,13 +93,12 @@ fn test_probe_cached() {
         json2["calibrated"], false,
         "second probe should load from cache, got: {json2}"
     );
-
-    teardown_test_session(&session);
 }
 
 #[test]
 fn test_mode_without_probe() {
-    let (session, pane1, _pane2) = setup_test_session();
+    let ts = setup_test_session();
+    let pane1 = &ts.pane1;
     let tcb = tcb_bin();
 
     // Clear signature cache (don't delete — other tests may race)
@@ -104,7 +106,7 @@ fn test_mode_without_probe() {
 
     // Register pane
     Command::new(&tcb)
-        .args(["mark", "test-mode-noprobe", "--pane", &pane1])
+        .args(["mark", "test-mode-noprobe", "--pane", pane1])
         .output()
         .unwrap();
 
@@ -125,13 +127,12 @@ fn test_mode_without_probe() {
         json["needs_calibration"], true,
         "mode without probe should need calibration, got: {json}"
     );
-
-    teardown_test_session(&session);
 }
 
 #[test]
 fn test_mode_after_probe() {
-    let (session, pane1, _pane2) = setup_test_session();
+    let ts = setup_test_session();
+    let pane1 = &ts.pane1;
     let tcb = tcb_bin();
 
     // Clear signature cache (don't delete — other tests may race)
@@ -139,7 +140,7 @@ fn test_mode_after_probe() {
 
     // Register pane
     Command::new(&tcb)
-        .args(["mark", "test-mode-after", "--pane", &pane1])
+        .args(["mark", "test-mode-after", "--pane", pane1])
         .output()
         .unwrap();
 
@@ -175,6 +176,4 @@ fn test_mode_after_probe() {
         json["needs_calibration"], false,
         "mode after probe should not need calibration, got: {json}"
     );
-
-    teardown_test_session(&session);
 }
