@@ -11,8 +11,6 @@ fn test_await_blocks_until_completion() {
         .output()
         .unwrap();
 
-    source_shell_integration(&tcb, &pane1);
-
     let start_output = Command::new(&tcb)
         .args(["start", "test-await-blk", "sleep 2 && echo await_done"])
         .output()
@@ -44,9 +42,13 @@ fn test_await_blocks_until_completion() {
     let json: serde_json::Value = serde_json::from_slice(&await_output.stdout).unwrap();
     assert_eq!(json["status"], "completed");
     assert!(
-        json["output"].as_str().unwrap().contains("await_done"),
-        "output should contain await_done, got: {}",
-        json["output"]
+        json["diff"].as_str().is_some(),
+        "completed await should have a diff string, got: {json}"
+    );
+    let diff = json["diff"].as_str().unwrap();
+    assert!(
+        diff.contains("await_done"),
+        "diff should contain await_done, got: {diff}"
     );
 
     // Cleanup
@@ -65,8 +67,6 @@ fn test_await_already_completed() {
         .args(["mark", "test-await-cached", "--pane", &pane1])
         .output()
         .unwrap();
-
-    source_shell_integration(&tcb, &pane1);
 
     let start_output = Command::new(&tcb)
         .args(["start", "test-await-cached", "echo cached_result"])
@@ -110,6 +110,10 @@ fn test_await_already_completed() {
 
     let json: serde_json::Value = serde_json::from_slice(&await_output.stdout).unwrap();
     assert_eq!(json["status"], "completed");
+    assert!(
+        json["diff"].as_str().is_some(),
+        "completed await should have diff, got: {json}"
+    );
 
     // Cleanup
     let _ = Command::new(&tcb)
@@ -127,8 +131,6 @@ fn test_cancel_running_command() {
         .args(["mark", "test-cancel-run", "--pane", &pane1])
         .output()
         .unwrap();
-
-    source_shell_integration(&tcb, &pane1);
 
     let start_output = Command::new(&tcb)
         .args(["start", "test-cancel-run", "sleep 60"])
@@ -154,6 +156,8 @@ fn test_cancel_running_command() {
     );
     let cancel_json: serde_json::Value = serde_json::from_slice(&cancel_output.stdout).unwrap();
     assert_eq!(cancel_json["status"], "cancelled");
+    // Cancel response should have diff field (may be null)
+    assert!(cancel_json.get("diff").is_some(), "cancel should have diff field");
 
     // Poll same handle — should still be cancelled
     let poll_output = Command::new(&tcb)
@@ -195,8 +199,6 @@ fn test_run_still_works_after_refactor() {
         .output()
         .unwrap();
 
-    source_shell_integration(&tcb, &pane1);
-
     let output = Command::new(&tcb)
         .args(["run", "test-run-compat", "echo compat_check"])
         .output()
@@ -210,60 +212,19 @@ fn test_run_still_works_after_refactor() {
 
     let json: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
     assert_eq!(json["status"], "completed");
+    let diff = json["diff"].as_str().unwrap();
     assert!(
-        json["output"].as_str().unwrap().contains("compat_check"),
-        "output should contain compat_check, got: {}",
-        json["output"]
+        diff.contains("compat_check"),
+        "diff should contain compat_check, got: {diff}"
     );
-    // Verify JSON format has expected fields
-    assert!(json.get("exit_code").is_some(), "should have exit_code field");
-    assert!(json.get("mode").is_some(), "should have mode field");
+    // Verify new JSON format has expected fields, not old ones
+    assert!(json.get("diff").is_some(), "should have diff field");
+    assert!(json.get("before").is_some(), "should have before field");
+    assert!(json.get("after").is_some(), "should have after field");
+    assert!(json.get("elapsed").is_some(), "should have elapsed field");
+    assert!(json.get("exit_code").is_none(), "should NOT have exit_code field");
+    assert!(json.get("mode").is_none(), "should NOT have mode field");
+    assert!(json.get("output").is_none(), "should NOT have output field");
 
-    teardown_test_session(&session);
-}
-
-#[test]
-fn test_await_pipe_pane_mode() {
-    let (session, pane1, _pane2) = setup_test_session();
-    let tcb = tcb_bin();
-
-    // Register pane but do NOT source shell integration
-    Command::new(&tcb)
-        .args(["mark", "test-await-pp", "--pane", &pane1])
-        .output()
-        .unwrap();
-
-    let start_output = Command::new(&tcb)
-        .args(["start", "test-await-pp", "echo pipe_await_output"])
-        .output()
-        .expect("tcb start failed");
-
-    assert!(
-        start_output.status.success(),
-        "tcb start (pipe-pane) failed: {}",
-        String::from_utf8_lossy(&start_output.stderr)
-    );
-
-    let start_json: serde_json::Value = serde_json::from_slice(&start_output.stdout).unwrap();
-    let handle = start_json["handle"].as_str().unwrap();
-
-    let await_output = Command::new(&tcb)
-        .args(["await", handle, "--timeout", "10"])
-        .output()
-        .expect("tcb await failed");
-
-    assert!(
-        await_output.status.success(),
-        "tcb await (pipe-pane) failed: {}",
-        String::from_utf8_lossy(&await_output.stderr)
-    );
-
-    let json: serde_json::Value = serde_json::from_slice(&await_output.stdout).unwrap();
-    assert_eq!(json["status"], "completed");
-
-    // Cleanup
-    let _ = Command::new(&tcb)
-        .args(["cancel", handle])
-        .output();
     teardown_test_session(&session);
 }

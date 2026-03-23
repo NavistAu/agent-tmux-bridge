@@ -11,8 +11,6 @@ fn test_start_returns_handle_immediately() {
         .output()
         .unwrap();
 
-    source_shell_integration(&tcb, &pane1);
-
     let start = std::time::Instant::now();
     let output = Command::new(&tcb)
         .args(["start", "test-start-imm", "sleep 10 && echo done"])
@@ -38,6 +36,7 @@ fn test_start_returns_handle_immediately() {
         json["handle"].as_str().is_some(),
         "should have a handle ID, got: {json}"
     );
+    assert!(json.get("mode").is_none(), "should not have mode field");
 
     let handle = json["handle"].as_str().unwrap();
 
@@ -57,8 +56,6 @@ fn test_start_poll_running() {
         .args(["mark", "test-poll-run", "--pane", &pane1])
         .output()
         .unwrap();
-
-    source_shell_integration(&tcb, &pane1);
 
     let output = Command::new(&tcb)
         .args(["start", "test-poll-run", "sleep 10"])
@@ -82,6 +79,8 @@ fn test_start_poll_running() {
     );
     let poll_json: serde_json::Value = serde_json::from_slice(&poll_output.stdout).unwrap();
     assert_eq!(poll_json["status"], "running");
+    // diff may be null or present when running
+    assert!(poll_json.get("diff").is_some(), "should have diff field");
 
     // Cleanup
     let _ = Command::new(&tcb)
@@ -99,8 +98,6 @@ fn test_start_poll_completed() {
         .args(["mark", "test-poll-done", "--pane", &pane1])
         .output()
         .unwrap();
-
-    source_shell_integration(&tcb, &pane1);
 
     let output = Command::new(&tcb)
         .args(["start", "test-poll-done", "echo poll_test_output"])
@@ -127,12 +124,13 @@ fn test_start_poll_completed() {
     let poll_json: serde_json::Value = serde_json::from_slice(&poll_output.stdout).unwrap();
     assert_eq!(poll_json["status"], "completed");
     assert!(
-        poll_json["output"]
-            .as_str()
-            .unwrap()
-            .contains("poll_test_output"),
-        "output should contain poll_test_output, got: {}",
-        poll_json["output"]
+        poll_json["diff"].as_str().is_some(),
+        "completed poll should have a diff string, got: {poll_json}"
+    );
+    let diff = poll_json["diff"].as_str().unwrap();
+    assert!(
+        diff.contains("poll_test_output"),
+        "diff should contain poll_test_output, got: {diff}"
     );
 
     // Cleanup
@@ -151,8 +149,6 @@ fn test_start_plain_output() {
         .args(["mark", "test-start-plain", "--pane", &pane1])
         .output()
         .unwrap();
-
-    source_shell_integration(&tcb, &pane1);
 
     let output = Command::new(&tcb)
         .args(["start", "--plain", "test-start-plain", "sleep 5"])
@@ -200,49 +196,4 @@ fn test_poll_nonexistent_handle() {
         stderr.to_lowercase().contains("not found"),
         "should contain 'not found', got: {stderr}"
     );
-}
-
-#[test]
-fn test_start_pipe_pane_mode() {
-    let (session, pane1, _pane2) = setup_test_session();
-    let tcb = tcb_bin();
-
-    // Register pane but do NOT source shell integration
-    Command::new(&tcb)
-        .args(["mark", "test-start-pp", "--pane", &pane1])
-        .output()
-        .unwrap();
-
-    let output = Command::new(&tcb)
-        .args(["start", "test-start-pp", "echo pipe_start_output"])
-        .output()
-        .expect("tcb start failed");
-
-    assert!(
-        output.status.success(),
-        "tcb start (pipe-pane) failed: {}",
-        String::from_utf8_lossy(&output.stderr)
-    );
-
-    let json: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
-    let handle = json["handle"].as_str().unwrap();
-    assert_eq!(json["mode"], "pipe-pane");
-
-    // Wait for completion and poll
-    std::thread::sleep(std::time::Duration::from_secs(3));
-
-    let poll_output = Command::new(&tcb)
-        .args(["poll", handle])
-        .output()
-        .expect("tcb poll failed");
-
-    assert!(poll_output.status.success());
-    let poll_json: serde_json::Value = serde_json::from_slice(&poll_output.stdout).unwrap();
-    assert_eq!(poll_json["status"], "completed");
-
-    // Cleanup
-    let _ = Command::new(&tcb)
-        .args(["cancel", handle])
-        .output();
-    teardown_test_session(&session);
 }

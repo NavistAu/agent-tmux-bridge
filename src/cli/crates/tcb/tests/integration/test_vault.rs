@@ -129,12 +129,11 @@ fn test_vault_store_and_redact() {
     let (session, pane1, _pane2) = setup_test_session();
     let tcb = tcb_bin();
 
-    // Mark and source shell integration
+    // Mark pane
     Command::new(&tcb)
         .args(["mark", "vault-rd", "--pane", &pane1])
         .output()
         .unwrap();
-    source_shell_integration(&tcb, &pane1);
 
     let vault = start_vault();
 
@@ -158,14 +157,14 @@ fn test_vault_store_and_redact() {
         String::from_utf8_lossy(&output.stderr)
     );
     let json: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
-    let out = json["output"].as_str().unwrap();
+    let diff = json["diff"].as_str().unwrap();
     assert!(
-        out.contains("[REDACTED:api-key]"),
-        "output should contain [REDACTED:api-key], got: {out}"
+        diff.contains("[REDACTED:api-key]"),
+        "diff should contain [REDACTED:api-key], got: {diff}"
     );
     assert!(
-        !out.contains("SUPERSECRET42"),
-        "output should NOT contain the secret value, got: {out}"
+        !diff.contains("SUPERSECRET42"),
+        "diff should NOT contain the secret value, got: {diff}"
     );
 
     stop_vault(vault);

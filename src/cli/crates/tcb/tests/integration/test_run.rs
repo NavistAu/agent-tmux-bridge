@@ -2,22 +2,19 @@ use crate::helpers::*;
 use std::process::Command;
 
 #[test]
-fn test_run_shell_integration_echo() {
+fn test_run_echo() {
     let (session, pane1, _pane2) = setup_test_session();
     let tcb = tcb_bin();
 
     // Register pane
     Command::new(&tcb)
-        .args(["mark", "test-run-si", "--pane", &pane1])
+        .args(["mark", "test-run-echo", "--pane", &pane1])
         .output()
         .unwrap();
 
-    // Source shell integration
-    source_shell_integration(&tcb, &pane1);
-
     // Run a command
     let output = Command::new(&tcb)
-        .args(["run", "test-run-si", "echo hello_world"])
+        .args(["run", "test-run-echo", "echo hello_world"])
         .output()
         .expect("tcb run failed");
 
@@ -28,72 +25,22 @@ fn test_run_shell_integration_echo() {
     );
     let json: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
     assert_eq!(json["status"], "completed");
-    assert_eq!(json["exit_code"], 0);
     assert!(
-        json["output"].as_str().unwrap().contains("hello_world"),
-        "output should contain hello_world, got: {}",
-        json["output"]
+        json["diff"].as_str().is_some(),
+        "response should have a diff field, got: {json}"
     );
-    assert_eq!(json["mode"], "shell-integration");
-
-    teardown_test_session(&session);
-}
-
-#[test]
-fn test_run_shell_integration_exit_code() {
-    let (session, pane1, _pane2) = setup_test_session();
-    let tcb = tcb_bin();
-
-    Command::new(&tcb)
-        .args(["mark", "test-run-rc", "--pane", &pane1])
-        .output()
-        .unwrap();
-
-    source_shell_integration(&tcb, &pane1);
-
-    // Run a command that fails
-    let output = Command::new(&tcb)
-        .args(["run", "test-run-rc", "false"])
-        .output()
-        .expect("tcb run failed");
-
-    assert!(output.status.success()); // tcb itself exits 0
-    let json: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
-    assert_eq!(json["exit_code"], 1);
-
-    teardown_test_session(&session);
-}
-
-#[test]
-fn test_run_pipe_pane_fallback() {
-    let (session, pane1, _pane2) = setup_test_session();
-    let tcb = tcb_bin();
-
-    // Register pane but do NOT source shell integration
-    Command::new(&tcb)
-        .args(["mark", "test-run-pp", "--pane", &pane1])
-        .output()
-        .unwrap();
-
-    // Run — should fall back to pipe-pane
-    let output = Command::new(&tcb)
-        .args(["run", "test-run-pp", "echo pipe_test_output"])
-        .output()
-        .expect("tcb run failed");
-
+    let diff = json["diff"].as_str().unwrap();
     assert!(
-        output.status.success(),
-        "tcb run (pipe-pane) failed: {}",
-        String::from_utf8_lossy(&output.stderr)
+        diff.contains("hello_world"),
+        "diff should contain hello_world, got: {diff}"
     );
-    let json: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
-    assert_eq!(json["status"], "completed");
-    assert!(
-        json["output"].as_str().unwrap().contains("pipe_test_output"),
-        "output should contain pipe_test_output, got: {}",
-        json["output"]
-    );
-    assert_eq!(json["mode"], "pipe-pane");
+    // Verify new fields exist, old fields do not
+    assert!(json.get("before").is_some(), "should have before field");
+    assert!(json.get("after").is_some(), "should have after field");
+    assert!(json.get("elapsed").is_some(), "should have elapsed field");
+    assert!(json.get("exit_code").is_none(), "should not have exit_code field");
+    assert!(json.get("mode").is_none(), "should not have mode field");
+    assert!(json.get("output").is_none(), "should not have output field");
 
     teardown_test_session(&session);
 }
@@ -108,8 +55,6 @@ fn test_run_multiline_output() {
         .output()
         .unwrap();
 
-    source_shell_integration(&tcb, &pane1);
-
     let output = Command::new(&tcb)
         .args(["run", "test-run-ml", "printf 'line1\\nline2\\nline3\\n'"])
         .output()
@@ -117,11 +62,10 @@ fn test_run_multiline_output() {
 
     assert!(output.status.success());
     let json: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
-    let out = json["output"].as_str().unwrap();
-    assert!(out.contains("line1"));
-    assert!(out.contains("line2"));
-    assert!(out.contains("line3"));
-    assert!(json["lines"].as_u64().unwrap() >= 3);
+    let diff = json["diff"].as_str().unwrap();
+    assert!(diff.contains("line1"), "diff should contain line1, got: {diff}");
+    assert!(diff.contains("line2"), "diff should contain line2, got: {diff}");
+    assert!(diff.contains("line3"), "diff should contain line3, got: {diff}");
 
     teardown_test_session(&session);
 }

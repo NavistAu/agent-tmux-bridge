@@ -73,27 +73,6 @@ pub fn teardown_test_session(session: &str) {
         .output();
 }
 
-/// Source shell integration in a test pane so __tcb_exec is available.
-pub fn source_shell_integration(tcb: &std::path::Path, pane_id: &str) {
-    let tcb_path = tcb.display();
-    Command::new("tmux")
-        .args([
-            "send-keys",
-            "-t",
-            pane_id,
-            "-l",
-            &format!("eval \"$({tcb_path} shell-init)\""),
-        ])
-        .output()
-        .unwrap();
-    Command::new("tmux")
-        .args(["send-keys", "-t", pane_id, "Enter"])
-        .output()
-        .unwrap();
-    // Wait for sourcing to complete
-    std::thread::sleep(std::time::Duration::from_millis(1500));
-}
-
 /// Get the path to the tcb binary (built by cargo).
 pub fn tcb_bin() -> std::path::PathBuf {
     // cargo sets this env var for integration tests
