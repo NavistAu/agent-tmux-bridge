@@ -8,7 +8,6 @@ pub struct PaneInfo {
     pub host: String,
     pub cwd: String,
     pub cmd: String,
-    pub mode: String,
     pub locked: Option<String>,
 }
 
@@ -68,29 +67,19 @@ pub struct MarkResponse {
     pub status: String,
     pub name: String,
     pub pane_id: String,
-    pub shell_init: bool,
-}
-
-/// Response from `tcb init` / `tcb uninit`.
-#[derive(Debug, Serialize)]
-pub struct InitResponse {
-    pub status: String,
-    pub pane_id: String,
-    pub mode: String,
 }
 
 /// Response from `tcb run`.
 #[derive(Debug, Serialize)]
 pub struct RunResponse {
     pub status: String,
-    pub exit_code: Option<i32>,
+    pub command: String,
     pub pane: PaneInfo,
-    pub output: String,
-    pub lines: usize,
-    pub truncated: bool,
+    pub before: String,
+    pub after: String,
+    pub diff: String,
     pub redacted: u32,
     pub elapsed: String,
-    pub mode: String,
 }
 
 /// Response from `tcb start`.
@@ -100,7 +89,6 @@ pub struct StartResponse {
     pub status: String,
     pub pane: PaneInfo,
     pub command: String,
-    pub mode: String,
 }
 
 /// Response from `tcb poll`.
@@ -108,12 +96,11 @@ pub struct StartResponse {
 pub struct PollResponse {
     pub handle: String,
     pub status: String,
-    pub exit_code: Option<i32>,
-    pub output: Option<String>,
-    pub lines: Option<usize>,
+    pub stabilized: bool,
+    pub diff: Option<String>,
+    pub pane_current_command: String,
     pub redacted: u32,
     pub elapsed: Option<String>,
-    pub mode: String,
 }
 
 /// Response from `tcb cancel`.
@@ -121,7 +108,7 @@ pub struct PollResponse {
 pub struct CancelResponse {
     pub handle: String,
     pub status: String,
-    pub output: Option<String>,
+    pub diff: Option<String>,
     pub elapsed: Option<String>,
 }
 

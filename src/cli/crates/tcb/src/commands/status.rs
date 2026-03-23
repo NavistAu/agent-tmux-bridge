@@ -21,7 +21,6 @@ pub fn run(target: &str, force: bool, plain: bool) {
         println!("host: {}", info.host);
         println!("cwd:  {}", info.cwd);
         println!("cmd:  {}", info.cmd);
-        println!("mode: {}", info.mode);
         println!(
             "lock: {}",
             info.locked.as_deref().unwrap_or("none")

@@ -1,14 +1,12 @@
 pub mod await_cmd;
 pub mod cancel;
 pub mod find;
-pub mod init;
 pub mod list;
 pub mod mark;
 pub mod poll;
 pub mod read;
 pub mod run;
 pub mod send;
-pub mod shell_init;
 pub mod signal;
 pub mod start;
 pub mod status;

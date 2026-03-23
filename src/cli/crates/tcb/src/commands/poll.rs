@@ -12,7 +12,27 @@ pub fn run(handle_id: &str, plain: bool) {
         tcb_core::output::print_error(&e.to_string());
     }
 
-    let (output, redacted_count) = match handle.output.take() {
+    // Detect stabilization: capture pane twice 50ms apart, compare
+    let stabilized = if handle.status == "running" {
+        match (
+            tcb_core::tmux::capture_pane(&handle.pane_id, 500),
+            {
+                std::thread::sleep(std::time::Duration::from_millis(50));
+                tcb_core::tmux::capture_pane(&handle.pane_id, 500)
+            },
+        ) {
+            (Ok(a), Ok(b)) => a == b,
+            _ => false,
+        }
+    } else {
+        true
+    };
+
+    // Get current command running in pane
+    let pane_current_command = capture::get_pane_command(&handle.pane_id)
+        .unwrap_or_default();
+
+    let (diff, redacted_count) = match handle.diff.take() {
         Some(raw) => {
             let (redacted, count) = capture::redact_output(&raw);
             (Some(redacted), count)
@@ -22,20 +42,18 @@ pub fn run(handle_id: &str, plain: bool) {
 
     if plain {
         println!("{}", handle.status);
-        if let Some(ref out) = output {
-            print!("{out}");
+        if let Some(ref d) = diff {
+            print!("{d}");
         }
     } else {
-        let lines = output.as_ref().map(|o| o.lines().count());
         print_json(&PollResponse {
             handle: handle.id,
             status: handle.status,
-            exit_code: handle.exit_code,
-            output,
-            lines,
+            stabilized,
+            diff,
+            pane_current_command,
             redacted: redacted_count,
             elapsed: handle.elapsed,
-            mode: handle.mode,
         });
     }
 }

@@ -14,14 +14,14 @@ pub fn run(handle_id: &str, plain: bool) {
 
     if plain {
         println!("{}", handle.status);
-        if let Some(ref output) = handle.output {
-            print!("{output}");
+        if let Some(ref d) = handle.diff {
+            print!("{d}");
         }
     } else {
         print_json(&CancelResponse {
             handle: handle.id,
             status: handle.status,
-            output: handle.output,
+            diff: handle.diff,
             elapsed: handle.elapsed,
         });
     }

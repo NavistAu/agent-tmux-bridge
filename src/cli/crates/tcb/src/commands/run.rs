@@ -10,31 +10,26 @@ pub fn run(target: &str, command: &str, timeout: u64, force: bool, plain: bool) 
     };
 
     let start = Instant::now();
-    let result = match capture::run_command(&pane_id, info.name.as_deref(), command, Duration::from_secs(timeout)) {
+    let result = match capture::run_command(&pane_id, command, Duration::from_secs(timeout)) {
         Ok(r) => r,
         Err(e) => tcb_core::output::print_error(&e.to_string()),
     };
 
     let elapsed = format!("{:.1}s", start.elapsed().as_secs_f64());
-    let (output, redacted_count) = capture::redact_output(&result.output);
-    let line_count = output.lines().count();
+    let (diff, redacted_count) = capture::redact_output(&result.diff);
 
     if plain {
-        print!("{}", output);
-        if let Some(rc) = result.exit_code {
-            eprintln!("[exit {}]", rc);
-        }
+        print!("{}", diff);
     } else {
         print_json(&RunResponse {
             status: "completed".to_string(),
-            exit_code: result.exit_code,
+            command: result.command,
             pane: info,
-            output,
-            lines: line_count,
-            truncated: false,
+            before: result.before,
+            after: result.after,
+            diff,
             redacted: redacted_count,
             elapsed,
-            mode: result.mode.as_str().to_string(),
         });
     }
 }

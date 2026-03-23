@@ -21,7 +21,6 @@ pub fn run(target: &str, command: &str, force: bool, plain: bool) {
             status: "running".to_string(),
             pane: info,
             command: command.to_string(),
-            mode: handle.mode,
         });
     }
 }

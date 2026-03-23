@@ -14,15 +14,11 @@ pub fn run(handle_id: &str, timeout: u64, plain: bool) {
         tcb_core::output::print_error(&e.to_string());
     }
 
-    let raw_output = handle.output.unwrap_or_default();
-    let (output, redacted_count) = capture::redact_output(&raw_output);
-    let line_count = output.lines().count();
+    let raw_diff = handle.diff.unwrap_or_default();
+    let (diff, redacted_count) = capture::redact_output(&raw_diff);
 
     if plain {
-        print!("{output}");
-        if let Some(rc) = handle.exit_code {
-            eprintln!("[exit {rc}]");
-        }
+        print!("{diff}");
     } else {
         let pane_info = handle.pane_name.as_deref()
             .and_then(|name| pane::get_pane_info(name).ok())
@@ -32,20 +28,18 @@ pub fn run(handle_id: &str, timeout: u64, plain: bool) {
                 host: "unknown".to_string(),
                 cwd: String::new(),
                 cmd: String::new(),
-                mode: handle.mode.clone(),
                 locked: None,
             });
 
         print_json(&RunResponse {
             status: handle.status,
-            exit_code: handle.exit_code,
+            command: handle.command,
             pane: pane_info,
-            output,
-            lines: line_count,
-            truncated: false,
+            before: handle.before_snapshot,
+            after: String::new(),
+            diff,
             redacted: redacted_count,
             elapsed: handle.elapsed.unwrap_or_default(),
-            mode: handle.mode,
         });
     }
 }
