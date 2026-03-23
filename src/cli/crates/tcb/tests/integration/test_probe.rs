@@ -50,8 +50,8 @@ fn test_probe_cached() {
     let (session, pane1, _pane2) = setup_test_session();
     let tcb = tcb_bin();
 
-    // Remove any existing signature cache
-    let _ = std::fs::remove_file("/tmp/tcb-signatures.json");
+    // Clear signature cache (don't delete — other tests may race)
+    let _ = std::fs::write("/tmp/tcb-signatures.json", r#"{"signatures":{}}"#);
 
     // Register pane
     Command::new(&tcb)
@@ -92,7 +92,6 @@ fn test_probe_cached() {
     );
 
     teardown_test_session(&session);
-    let _ = std::fs::remove_file("/tmp/tcb-signatures.json");
 }
 
 #[test]
@@ -100,8 +99,8 @@ fn test_mode_without_probe() {
     let (session, pane1, _pane2) = setup_test_session();
     let tcb = tcb_bin();
 
-    // Ensure no cached signatures
-    let _ = std::fs::remove_file("/tmp/tcb-signatures.json");
+    // Clear signature cache (don't delete — other tests may race)
+    let _ = std::fs::write("/tmp/tcb-signatures.json", r#"{"signatures":{}}"#);
 
     // Register pane
     Command::new(&tcb)
@@ -135,8 +134,8 @@ fn test_mode_after_probe() {
     let (session, pane1, _pane2) = setup_test_session();
     let tcb = tcb_bin();
 
-    // Remove any existing signature cache
-    let _ = std::fs::remove_file("/tmp/tcb-signatures.json");
+    // Clear signature cache (don't delete — other tests may race)
+    let _ = std::fs::write("/tmp/tcb-signatures.json", r#"{"signatures":{}}"#);
 
     // Register pane
     Command::new(&tcb)
@@ -178,5 +177,4 @@ fn test_mode_after_probe() {
     );
 
     teardown_test_session(&session);
-    let _ = std::fs::remove_file("/tmp/tcb-signatures.json");
 }
