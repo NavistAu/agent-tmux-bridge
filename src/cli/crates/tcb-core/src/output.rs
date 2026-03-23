@@ -112,6 +112,29 @@ pub struct CancelResponse {
     pub elapsed: Option<String>,
 }
 
+/// Response from `tcb probe`.
+#[derive(Debug, Serialize)]
+pub struct ProbeResponse {
+    pub pane: PaneInfo,
+    pub process: String,
+    pub detected_mode: String,
+    pub has_visible_indicator: bool,
+    pub insert_signature: String,
+    pub normal_signature: String,
+    pub calibrated: bool,
+    pub injected_indicator: Option<String>,
+}
+
+/// Response from `tcb mode`.
+#[derive(Debug, Serialize)]
+pub struct ModeResponse {
+    pub pane: PaneInfo,
+    pub process: String,
+    pub mode: Option<String>,
+    pub needs_calibration: bool,
+    pub no_indicator: bool,
+}
+
 /// Generic error response for JSON output.
 #[derive(Debug, Serialize)]
 pub struct ErrorResponse {

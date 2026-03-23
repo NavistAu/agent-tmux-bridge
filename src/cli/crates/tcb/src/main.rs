@@ -121,6 +121,26 @@ enum Commands {
         action: VaultAction,
     },
 
+    /// Calibrate mode detection for a pane
+    Probe {
+        /// Pane codeword (or raw ID with --force)
+        target: String,
+
+        /// Key character for detection: A (append, default) or i (insert)
+        #[arg(long, default_value = "A")]
+        key: String,
+
+        /// End in normal mode instead of insert mode
+        #[arg(long)]
+        normal: bool,
+    },
+
+    /// Check current vi mode of a pane (requires prior probe)
+    Mode {
+        /// Pane codeword (or raw ID with --force)
+        target: String,
+    },
+
     /// Execute a command in a pane and capture output
     Run {
         /// Pane codeword (or raw ID with --force)
@@ -237,6 +257,12 @@ fn main() {
                 commands::vault::run_purge(name.as_deref(), all, cli.plain)
             }
         },
+        Commands::Probe { target, key, normal } => {
+            commands::probe::probe(&target, cli.force, Some(key), normal);
+        }
+        Commands::Mode { target } => {
+            commands::mode::mode(&target, cli.force);
+        }
         Commands::Run {
             target,
             command,
