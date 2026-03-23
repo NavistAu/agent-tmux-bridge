@@ -1,4 +1,5 @@
 FROM tcb-test-base
-
-# bash is already the default shell in the base image.
-# No additional config needed — this is the vanilla baseline.
+USER root
+RUN apt-get update && apt-get install -y --no-install-recommends python3 \
+    && rm -rf /var/lib/apt/lists/*
+USER probeuser
