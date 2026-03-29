@@ -1,10 +1,10 @@
 [package]
-name = "tcb"
+name = "tb"
 version.workspace = true
 edition.workspace = true
 
 [dependencies]
-tcb-core = { path = "../tcb-core" }
+tb-core = { path = "../tb-core" }
 clap = { version = "4", features = ["derive"] }
 serde_json = "1"
 

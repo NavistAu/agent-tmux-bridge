@@ -1,0 +1,21 @@
+{
+  "name": "tmux-claude-bridge",
+  "owner": {
+    "name": "navistau"
+  },
+  "metadata": {
+    "description": "Work alongside users in their tmux sessions",
+    "version": "1.0.0"
+  },
+  "plugins": [
+    {
+      "name": "tmux-claude-bridge",
+      "source": "./",
+      "description": "Work alongside users in their tmux sessions — shared workspace for SSH, REPLs, builds, and interactive terminals",
+      "version": "1.0.0",
+      "author": {
+        "name": "navistau"
+      }
+    }
+  ]
+}

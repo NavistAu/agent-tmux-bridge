@@ -198,16 +198,6 @@ mod tests {
         }
     }
 
-    fn generic_token_rule() -> Rule {
-        Rule {
-            id: "generic-token".into(),
-            description: "Generic token".into(),
-            regex: r"(?i)token[\s=:]+([A-Za-z0-9_\-]{20,})".into(),
-            entropy: Some(3.0),
-            keywords: vec!["token".into()],
-        }
-    }
-
     fn private_key_rule() -> Rule {
         Rule {
             id: "private-key".into(),
