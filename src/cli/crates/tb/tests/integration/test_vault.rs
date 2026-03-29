@@ -2,7 +2,7 @@ use crate::docker::*;
 
 /// Helper: build a shell command to store a secret via stdin pipe.
 fn store_cmd(name: &str, pane: &str, value: &str) -> String {
-    format!("echo '{value}' | /usr/local/bin/tcb vault store {name} --pane {pane} > /dev/null")
+    format!("echo '{value}' | /usr/local/bin/tb vault store {name} --pane {pane} > /dev/null")
 }
 
 #[test]
@@ -24,19 +24,19 @@ fn test_vault_operations() {
         TestStep::Tcb(&["mark", "vault-rd", "--pane", "$PANE1"]),
         TestStep::Shell(&store_cmd("api-key", "vault-rd", "SUPERSECRET42")),
         TestStep::Tcb(&["run", "vault-rd", "echo SUPERSECRET42"]),
-        TestStep::Shell("/usr/local/bin/tcb vault purge api-key > /dev/null 2>&1"),
+        TestStep::Shell("/usr/local/bin/tb vault purge api-key > /dev/null 2>&1"),
 
         // === vault_send ===
         TestStep::Tcb(&["mark", "vault-snd", "--pane", "$PANE1"]),
         TestStep::Shell(&store_cmd("send-secret", "vault-snd", "mysecretvalue")),
         TestStep::Tcb(&["vault", "send", "send-secret", "vault-snd"]),
-        TestStep::Shell("/usr/local/bin/tcb vault purge send-secret > /dev/null 2>&1"),
+        TestStep::Shell("/usr/local/bin/tb vault purge send-secret > /dev/null 2>&1"),
 
         // === vault_status_shows_secrets ===
         TestStep::Tcb(&["mark", "vault-st", "--pane", "$PANE1"]),
         TestStep::Shell(&store_cmd("status-secret", "vault-st", "secretval")),
         TestStep::Tcb(&["status", "vault-st"]),
-        TestStep::Shell("/usr/local/bin/tcb vault purge status-secret > /dev/null 2>&1"),
+        TestStep::Shell("/usr/local/bin/tb vault purge status-secret > /dev/null 2>&1"),
 
         // === purge_all ===
         TestStep::Tcb(&["mark", "vault-pa", "--pane", "$PANE1"]),

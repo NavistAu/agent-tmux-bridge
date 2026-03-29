@@ -2,7 +2,7 @@ use crate::docker::*;
 
 #[test]
 fn test_read_registered_pane() {
-    let results = docker_tcb_test(&[
+    let results = docker_tb_test(&[
         &["mark", "test-read", "--pane", "$PANE1"],
         &["read", "test-read"],
     ]);

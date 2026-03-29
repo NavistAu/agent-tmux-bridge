@@ -4,7 +4,7 @@ use crate::docker::*;
 fn test_await_blocks_until_completion() {
     let results = docker_test(&[
         TestStep::Tcb(&["mark", "test-await-blk", "--pane", "$PANE1"]),
-        TestStep::Shell("HANDLE=$(/usr/local/bin/tcb start test-await-blk 'sleep 2 && echo await_done' | jq -r .handle)"),
+        TestStep::Shell("HANDLE=$(/usr/local/bin/tb start test-await-blk 'sleep 2 && echo await_done' | jq -r .handle)"),
         TestStep::Tcb(&["await", "$HANDLE", "--timeout", "30"]),
     ]);
 
@@ -30,14 +30,14 @@ fn test_await_blocks_until_completion() {
 fn test_await_already_completed() {
     let results = docker_test(&[
         TestStep::Tcb(&["mark", "test-await-cached", "--pane", "$PANE1"]),
-        TestStep::Shell("HANDLE=$(/usr/local/bin/tcb start test-await-cached 'echo cached_result' | jq -r .handle)"),
+        TestStep::Shell("HANDLE=$(/usr/local/bin/tb start test-await-cached 'echo cached_result' | jq -r .handle)"),
         // Wait for completion
         TestStep::Sleep(5000),
         // First poll seeds snapshot
-        TestStep::Shell("/usr/local/bin/tcb poll $HANDLE > /dev/null 2>&1"),
+        TestStep::Shell("/usr/local/bin/tb poll $HANDLE > /dev/null 2>&1"),
         TestStep::Sleep(200),
         // Second poll detects completion
-        TestStep::Shell("/usr/local/bin/tcb poll $HANDLE > /dev/null 2>&1"),
+        TestStep::Shell("/usr/local/bin/tb poll $HANDLE > /dev/null 2>&1"),
         // Await should return quickly with cached result
         TestStep::Tcb(&["await", "$HANDLE", "--timeout", "30"]),
     ]);
@@ -60,7 +60,7 @@ fn test_await_already_completed() {
 fn test_cancel_running_command() {
     let results = docker_test(&[
         TestStep::Tcb(&["mark", "test-cancel-run", "--pane", "$PANE1"]),
-        TestStep::Shell("HANDLE=$(/usr/local/bin/tcb start test-cancel-run 'sleep 60' | jq -r .handle)"),
+        TestStep::Shell("HANDLE=$(/usr/local/bin/tb start test-cancel-run 'sleep 60' | jq -r .handle)"),
         TestStep::Sleep(500),
         TestStep::Tcb(&["cancel", "$HANDLE"]),
         TestStep::Tcb(&["poll", "$HANDLE"]),
@@ -81,7 +81,7 @@ fn test_cancel_running_command() {
 
 #[test]
 fn test_cancel_nonexistent_handle() {
-    let results = docker_tcb_test(&[
+    let results = docker_tb_test(&[
         &["cancel", "nonexistent-handle-99999"],
     ]);
 
@@ -95,7 +95,7 @@ fn test_cancel_nonexistent_handle() {
 
 #[test]
 fn test_run_still_works_after_refactor() {
-    let results = docker_tcb_test(&[
+    let results = docker_tb_test(&[
         &["mark", "test-run-compat", "--pane", "$PANE1"],
         &["run", "test-run-compat", "echo compat_check"],
     ]);

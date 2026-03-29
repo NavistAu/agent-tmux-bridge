@@ -84,8 +84,8 @@ echo "---"
 
 # --- Build images if requested ---
 if [[ "$DO_BUILD" -eq 1 ]]; then
-    echo "Building base image: tcb-test-base"
-    docker build -t tcb-test-base -f "$SCRIPT_DIR/Dockerfile.base" "$SCRIPT_DIR"
+    echo "Building base image: tb-test-base"
+    docker build -t tb-test-base -f "$SCRIPT_DIR/Dockerfile.base" "$SCRIPT_DIR"
 
     for env_name in "${ENVIRONMENTS[@]}"; do
         # user-shell and user-tmux use the base image directly (with --mount-home)
@@ -93,8 +93,8 @@ if [[ "$DO_BUILD" -eq 1 ]]; then
             echo "Skipping build for $env_name (uses base image with --mount-home)"
             continue
         fi
-        echo "Building image: tcb-test-$env_name"
-        docker build -t "tcb-test-$env_name" -f "$SCRIPT_DIR/Dockerfile.$env_name" "$SCRIPT_DIR"
+        echo "Building image: tb-test-$env_name"
+        docker build -t "tb-test-$env_name" -f "$SCRIPT_DIR/Dockerfile.$env_name" "$SCRIPT_DIR"
     done
 fi
 
@@ -114,9 +114,9 @@ for env_name in "${ENVIRONMENTS[@]}"; do
                 echo "  SKIP: $env_name requires --mount-home"
                 continue
             fi
-            image="tcb-test-base"
+            image="tb-test-base"
         else
-            image="tcb-test-$env_name"
+            image="tb-test-$env_name"
         fi
 
         # Safe filename for result

@@ -6,7 +6,7 @@
 /// Test the heuristic scanner directly (unit-level, no tmux needed).
 #[test]
 fn heuristic_scanner_detects_aws_key() {
-    use tcb_core::heuristic::HeuristicScanner;
+    use tb_core::heuristic::HeuristicScanner;
 
     let scanner = HeuristicScanner::from_defaults();
     let matches = scanner.scan("AKIAIOSFODNN7EXAMPLE");
@@ -19,7 +19,7 @@ fn heuristic_scanner_detects_aws_key() {
 
 #[test]
 fn heuristic_scanner_detects_github_token() {
-    use tcb_core::heuristic::HeuristicScanner;
+    use tb_core::heuristic::HeuristicScanner;
 
     let scanner = HeuristicScanner::from_defaults();
     let matches = scanner.scan("token=ghp_ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghij");
@@ -31,7 +31,7 @@ fn heuristic_scanner_detects_github_token() {
 
 #[test]
 fn heuristic_scanner_detects_private_key() {
-    use tcb_core::heuristic::HeuristicScanner;
+    use tb_core::heuristic::HeuristicScanner;
 
     let scanner = HeuristicScanner::from_defaults();
     let matches = scanner.scan("-----BEGIN RSA PRIVATE KEY-----");
@@ -43,7 +43,7 @@ fn heuristic_scanner_detects_private_key() {
 
 #[test]
 fn heuristic_redact_replaces_aws_key() {
-    use tcb_core::heuristic::HeuristicScanner;
+    use tb_core::heuristic::HeuristicScanner;
 
     let scanner = HeuristicScanner::from_defaults();
     let (redacted, count) = scanner.redact("key=AKIAIOSFODNN7EXAMPLE");
@@ -54,7 +54,7 @@ fn heuristic_redact_replaces_aws_key() {
 
 #[test]
 fn heuristic_scanner_ignores_normal_text() {
-    use tcb_core::heuristic::HeuristicScanner;
+    use tb_core::heuristic::HeuristicScanner;
 
     let scanner = HeuristicScanner::from_defaults();
     let matches = scanner.scan("this is just normal terminal output\nwith some lines\n$ ls -la");
@@ -66,7 +66,7 @@ fn heuristic_scanner_ignores_normal_text() {
 
 #[test]
 fn heuristic_scanner_rule_count() {
-    use tcb_core::heuristic::HeuristicScanner;
+    use tb_core::heuristic::HeuristicScanner;
 
     let scanner = HeuristicScanner::from_defaults();
     assert!(

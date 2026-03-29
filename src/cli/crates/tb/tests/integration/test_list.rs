@@ -2,7 +2,7 @@ use crate::docker::*;
 
 #[test]
 fn test_list_returns_json_with_panes() {
-    let results = docker_tcb_test(&[
+    let results = docker_tb_test(&[
         &["list", "--all"],
     ]);
 
@@ -17,7 +17,7 @@ fn test_list_returns_json_with_panes() {
 
 #[test]
 fn test_list_plain_shows_header() {
-    let results = docker_tcb_test(&[
+    let results = docker_tb_test(&[
         &["list", "--plain"],
     ]);
 

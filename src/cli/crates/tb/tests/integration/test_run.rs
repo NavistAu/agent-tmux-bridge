@@ -2,7 +2,7 @@ use crate::docker::*;
 
 #[test]
 fn test_run_echo() {
-    let results = docker_tcb_test(&[
+    let results = docker_tb_test(&[
         &["mark", "test-run-echo", "--pane", "$PANE1"],
         &["run", "test-run-echo", "echo hello_world"],
     ]);
@@ -27,7 +27,7 @@ fn test_run_echo() {
 
 #[test]
 fn test_run_multiline_output() {
-    let results = docker_tcb_test(&[
+    let results = docker_tb_test(&[
         &["mark", "test-run-ml", "--pane", "$PANE1"],
         &["run", "test-run-ml", "printf 'line1\\nline2\\nline3\\n'"],
     ]);
@@ -42,7 +42,7 @@ fn test_run_multiline_output() {
 
 #[test]
 fn test_run_refuses_unregistered_pane() {
-    let results = docker_tcb_test(&[
+    let results = docker_tb_test(&[
         &["run", "nonexistent-pane", "echo hi"],
     ]);
 

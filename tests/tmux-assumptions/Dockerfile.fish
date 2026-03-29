@@ -1,4 +1,4 @@
-FROM tcb-test-base
+FROM tb-test-base
 USER root
 RUN apt-get update && apt-get install -y --no-install-recommends fish \
     && rm -rf /var/lib/apt/lists/*

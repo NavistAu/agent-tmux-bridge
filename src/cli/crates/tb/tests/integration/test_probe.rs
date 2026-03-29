@@ -4,7 +4,7 @@ use crate::docker::*;
 fn test_probe_and_mode_operations() {
     let results = docker_test(&[
         // Clear signature cache
-        TestStep::Shell("echo '{\"signatures\":{}}' > /tmp/tcb-signatures.json"),
+        TestStep::Shell("echo '{\"signatures\":{}}' > /tmp/tb-signatures.json"),
         // Mark pane
         TestStep::Tcb(&["mark", "test-probe-ops", "--pane", "$PANE1"]),
         // Mode without probe — needs calibration

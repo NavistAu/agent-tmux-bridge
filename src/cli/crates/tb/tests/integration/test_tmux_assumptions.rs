@@ -122,7 +122,7 @@ fn discover_environments() -> Vec<String> {
 fn run_probe(env: &str, probe: &str) -> ProbeResult {
     let probe_root = probe_dir();
     let probe_script = format!("{probe}.sh");
-    let image = format!("tcb-test-{env}");
+    let image = format!("tb-test-{env}");
 
     let output = Command::new("docker")
         .args([

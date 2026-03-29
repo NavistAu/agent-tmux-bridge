@@ -4,7 +4,7 @@ use crate::docker::*;
 fn test_mark_output_is_pure_json() {
     let results = docker_test(&[
         // Clean up any stale codeword
-        TestStep::Shell("/usr/local/bin/tcb unmark jsontest 2>/dev/null || true"),
+        TestStep::Shell("/usr/local/bin/tb unmark jsontest 2>/dev/null || true"),
         TestStep::Tcb(&["mark", "jsontest", "--pane", "$PANE1"]),
         TestStep::Tcb(&["unmark", "jsontest"]),
     ]);

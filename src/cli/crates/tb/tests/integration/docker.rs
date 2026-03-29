@@ -2,7 +2,7 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::Once;
 
-/// Result of a single tcb command executed inside Docker.
+/// Result of a single tb command executed inside Docker.
 #[derive(Debug)]
 pub struct CommandResult {
     pub stdout: String,
@@ -39,15 +39,15 @@ impl CommandResult {
 
 /// A step in a Docker test sequence.
 pub enum TestStep<'a> {
-    /// Run a tcb command with the given arguments.
+    /// Run a tb command with the given arguments.
     Tcb(&'a [&'a str]),
     /// Sleep for the given number of milliseconds.
     Sleep(u64),
     /// Run an arbitrary shell command (for setup, e.g. writing files).
     Shell(&'a str),
-    /// Start the tcb-vault daemon in the background.
+    /// Start the tb-vault daemon in the background.
     StartVault,
-    /// Stop the tcb-vault daemon.
+    /// Stop the tb-vault daemon.
     StopVault,
 }
 
@@ -71,7 +71,7 @@ fn linux_bin_dir() -> PathBuf {
     workspace_root().join("target/linux-docker")
 }
 
-/// Build tcb and tcb-vault for Linux (to run inside Docker containers).
+/// Build tb and tb-vault for Linux (to run inside Docker containers).
 /// Uses a Docker container with Rust to compile. Cached via Once so it
 /// only runs once per test suite invocation.
 static BUILD_LINUX_BINS: Once = Once::new();
@@ -82,7 +82,7 @@ fn ensure_linux_binaries() {
         let out_dir = linux_bin_dir();
         std::fs::create_dir_all(&out_dir).expect("failed to create linux bin dir");
 
-        eprintln!("Building tcb + tcb-vault for Linux (first run only)...");
+        eprintln!("Building tb + tb-vault for Linux (first run only)...");
 
         let output = Command::new("docker")
             .args([
@@ -97,9 +97,9 @@ fn ensure_linux_binaries() {
                 "bash",
                 "-c",
                 // Build both binaries; copy to /output
-                "cd /src && cargo build -p tcb -p tcb-vault --target-dir /tmp/target \
-                 && cp /tmp/target/debug/tcb /tmp/target/debug/tcb-vault /output/ \
-                 && chmod 755 /output/tcb /output/tcb-vault",
+                "cd /src && cargo build -p tb -p tb-vault --target-dir /tmp/target \
+                 && cp /tmp/target/debug/tb /tmp/target/debug/tb-vault /output/ \
+                 && chmod 755 /output/tb /output/tb-vault",
             ])
             .output()
             .expect("failed to run docker build");
@@ -112,24 +112,24 @@ fn ensure_linux_binaries() {
             );
         }
 
-        let tcb = out_dir.join("tcb");
-        let vault = out_dir.join("tcb-vault");
-        assert!(tcb.exists(), "tcb Linux binary not found after build");
-        assert!(vault.exists(), "tcb-vault Linux binary not found after build");
+        let tb = out_dir.join("tb");
+        let vault = out_dir.join("tb-vault");
+        assert!(tb.exists(), "tb Linux binary not found after build");
+        assert!(vault.exists(), "tb-vault Linux binary not found after build");
         eprintln!("Linux binaries built successfully.");
     });
 }
 
-/// Get the path to the Linux tcb binary (built via Docker).
-fn linux_tcb_bin() -> PathBuf {
+/// Get the path to the Linux tb binary (built via Docker).
+fn linux_tb_bin() -> PathBuf {
     ensure_linux_binaries();
-    linux_bin_dir().join("tcb")
+    linux_bin_dir().join("tb")
 }
 
-/// Get the path to the Linux tcb-vault binary (built via Docker).
+/// Get the path to the Linux tb-vault binary (built via Docker).
 fn linux_vault_bin() -> PathBuf {
     ensure_linux_binaries();
-    linux_bin_dir().join("tcb-vault")
+    linux_bin_dir().join("tb-vault")
 }
 
 /// Generate a bash test script from a sequence of steps.
@@ -142,17 +142,17 @@ fn generate_script(steps: &[TestStep]) -> String {
     for step in steps {
         match step {
             TestStep::Tcb(args) => {
-                // Build the tcb command line
+                // Build the tb command line
                 let args_str: Vec<String> = args.iter().map(|a| shell_escape(a)).collect();
-                let cmd_line = format!("/usr/local/bin/tcb {}", args_str.join(" "));
+                let cmd_line = format!("/usr/local/bin/tb {}", args_str.join(" "));
 
                 script.push_str(&format!(
                     r#"
 START_NS=$(date +%s%N 2>/dev/null || echo 0)
-CMD_STDOUT=$({cmd_line} 2>/tmp/_tcb_stderr_{cmd_index})
+CMD_STDOUT=$({cmd_line} 2>/tmp/_tb_stderr_{cmd_index})
 CMD_EXIT=$?
 END_NS=$(date +%s%N 2>/dev/null || echo 0)
-CMD_STDERR=$(cat /tmp/_tcb_stderr_{cmd_index})
+CMD_STDERR=$(cat /tmp/_tb_stderr_{cmd_index})
 ELAPSED_MS=$(( (END_NS - START_NS) / 1000000 ))
 printf '{{"cmd_index":{cmd_index},"stdout":%s,"stderr":%s,"exit_code":%d,"elapsed_ms":%d}}\n' \
     "$(printf '%s' "$CMD_STDOUT" | jq -Rs .)" \
@@ -174,11 +174,11 @@ printf '{{"cmd_index":{cmd_index},"stdout":%s,"stderr":%s,"exit_code":%d,"elapse
             TestStep::StartVault => {
                 script.push_str(
                     r#"
-/usr/local/bin/tcb-vault &
+/usr/local/bin/tb-vault &
 VAULT_PID=$!
 # Wait for socket to appear
 for i in $(seq 1 30); do
-    VAULT_SOCK="/tmp/tcb-vault-$(id -u).sock"
+    VAULT_SOCK="/tmp/tb-vault-$(id -u).sock"
     [ -S "$VAULT_SOCK" ] && break
     sleep 0.1
 done
@@ -221,12 +221,12 @@ fn shell_escape(s: &str) -> String {
 /// Returns one CommandResult per Tcb step (Sleep/Shell/Vault steps produce no output).
 pub fn docker_test(steps: &[TestStep]) -> Vec<CommandResult> {
     let script = generate_script(steps);
-    let tcb = linux_tcb_bin();
+    let tcb = linux_tb_bin();
     let vault = linux_vault_bin();
 
     // Write script to a temp file
     let script_path = std::env::temp_dir().join(format!(
-        "tcb-docker-test-{}-{}.sh",
+        "tb-docker-test-{}-{}.sh",
         std::process::id(),
         std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
@@ -240,12 +240,12 @@ pub fn docker_test(steps: &[TestStep]) -> Vec<CommandResult> {
             "run",
             "--rm",
             "-v",
-            &format!("{}:/usr/local/bin/tcb:ro", tcb.display()),
+            &format!("{}:/usr/local/bin/tb:ro", tcb.display()),
             "-v",
-            &format!("{}:/usr/local/bin/tcb-vault:ro", vault.display()),
+            &format!("{}:/usr/local/bin/tb-vault:ro", vault.display()),
             "-v",
             &format!("{}:/tmp/test-script.sh:ro", script_path.display()),
-            "tcb-test-integration",
+            "tb-test-integration",
             "/tmp/test-script.sh",
         ])
         .output()
@@ -298,8 +298,8 @@ pub fn docker_test(steps: &[TestStep]) -> Vec<CommandResult> {
     results
 }
 
-/// Convenience: run a simple sequence of tcb commands (no sleeps).
-pub fn docker_tcb_test(commands: &[&[&str]]) -> Vec<CommandResult> {
+/// Convenience: run a simple sequence of tb commands (no sleeps).
+pub fn docker_tb_test(commands: &[&[&str]]) -> Vec<CommandResult> {
     let steps: Vec<TestStep> = commands.iter().map(|c| TestStep::Tcb(c)).collect();
     docker_test(&steps)
 }

@@ -27,7 +27,7 @@ fn test_start_poll_running() {
     // Use Shell to capture handle, then poll with Tcb
     let results = docker_test(&[
         TestStep::Tcb(&["mark", "test-poll-run", "--pane", "$PANE1"]),
-        TestStep::Shell("HANDLE=$(/usr/local/bin/tcb start test-poll-run 'sleep 10' | jq -r .handle)"),
+        TestStep::Shell("HANDLE=$(/usr/local/bin/tb start test-poll-run 'sleep 10' | jq -r .handle)"),
         TestStep::Tcb(&["poll", "$HANDLE"]),
     ]);
 
@@ -42,10 +42,10 @@ fn test_start_poll_running() {
 fn test_start_poll_completed() {
     let results = docker_test(&[
         TestStep::Tcb(&["mark", "test-poll-done", "--pane", "$PANE1"]),
-        TestStep::Shell("HANDLE=$(/usr/local/bin/tcb start test-poll-done 'echo poll_test_output' | jq -r .handle)"),
+        TestStep::Shell("HANDLE=$(/usr/local/bin/tb start test-poll-done 'echo poll_test_output' | jq -r .handle)"),
         TestStep::Sleep(5000),
         // First poll seeds the snapshot
-        TestStep::Shell("/usr/local/bin/tcb poll $HANDLE > /dev/null 2>&1"),
+        TestStep::Shell("/usr/local/bin/tb poll $HANDLE > /dev/null 2>&1"),
         TestStep::Sleep(200),
         // Second poll detects completion
         TestStep::Tcb(&["poll", "$HANDLE"]),
@@ -82,7 +82,7 @@ fn test_start_plain_output() {
 
 #[test]
 fn test_poll_nonexistent_handle() {
-    let results = docker_tcb_test(&[
+    let results = docker_tb_test(&[
         &["poll", "nonexistent-handle-12345"],
     ]);
 

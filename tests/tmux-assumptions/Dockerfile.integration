@@ -1,4 +1,4 @@
-FROM tcb-test-base
+FROM tb-test-base
 
 USER root
 RUN apt-get update && apt-get install -y --no-install-recommends python3 \
@@ -9,5 +9,5 @@ USER probeuser
 COPY --chown=probeuser:probeuser integration-entrypoint.sh /opt/integration/entrypoint.sh
 RUN chmod +x /opt/integration/entrypoint.sh
 
-# tcb and tcb-vault binaries are mounted at runtime via -v
+# tb and tb-vault binaries are mounted at runtime via -v
 ENTRYPOINT ["/opt/integration/entrypoint.sh"]
