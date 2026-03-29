@@ -47,7 +47,7 @@ pub fn run_unmark(name: Option<&str>) {
     });
 }
 
-/// Look up the codeword (@tcb_name) of the current pane via $TMUX_PANE.
+/// Look up the codeword (@tb_name) of the current pane via $TMUX_PANE.
 pub(crate) fn current_pane_codeword() -> Option<String> {
     let tmux_pane = std::env::var("TMUX_PANE").ok()?;
     let pane_id = resolve_tmux_pane_env(&tmux_pane)?;

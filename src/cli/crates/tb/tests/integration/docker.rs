@@ -218,10 +218,10 @@ fn shell_escape(s: &str) -> String {
 }
 
 /// Run a sequence of test steps inside a Docker container.
-/// Returns one CommandResult per Tcb step (Sleep/Shell/Vault steps produce no output).
+/// Returns one CommandResult per Tb step (Sleep/Shell/Vault steps produce no output).
 pub fn docker_test(steps: &[TestStep]) -> Vec<CommandResult> {
     let script = generate_script(steps);
-    let tcb = linux_tb_bin();
+    let tb = linux_tb_bin();
     let vault = linux_vault_bin();
 
     // Write script to a temp file
@@ -240,7 +240,7 @@ pub fn docker_test(steps: &[TestStep]) -> Vec<CommandResult> {
             "run",
             "--rm",
             "-v",
-            &format!("{}:/usr/local/bin/tb:ro", tcb.display()),
+            &format!("{}:/usr/local/bin/tb:ro", tb.display()),
             "-v",
             &format!("{}:/usr/local/bin/tb-vault:ro", vault.display()),
             "-v",

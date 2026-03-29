@@ -1,7 +1,7 @@
-# TCB heuristic redaction rules
+# TB heuristic redaction rules
 # Curated subset of gitleaks rules for terminal output scanning.
 # Source: https://github.com/gitleaks/gitleaks
-# To override: place a custom gitleaks.toml at ~/.config/tcb/gitleaks.toml
+# To override: place a custom gitleaks.toml at ~/.config/tb/gitleaks.toml
 
 [[rules]]
 id = "aws-access-key-id"
