@@ -1,0 +1,20 @@
+{
+  "name": "claude-tmux-bridge",
+  "version": "2.0.0",
+  "description": "Work alongside users in their tmux sessions — shared workspace for SSH, REPLs, builds, and interactive terminals",
+  "author": {
+    "name": "navistau"
+  },
+  "hooks": {
+    "SessionStart": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "${CLAUDE_PLUGIN_ROOT}/hooks/ensure-binary.sh"
+          }
+        ]
+      }
+    ]
+  }
+}
