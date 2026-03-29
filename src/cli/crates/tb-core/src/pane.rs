@@ -2,8 +2,8 @@ use crate::error::{Result, TcbError};
 use crate::output::PaneInfo;
 use crate::tmux;
 
-const TCB_NAME_OPTION: &str = "@tcb_name";
-const TCB_LOCK_OPTION: &str = "@tcb_lock";
+const TCB_NAME_OPTION: &str = "@tb_name";
+const TCB_LOCK_OPTION: &str = "@tb_lock";
 
 /// Raw pane data from tmux list-panes.
 #[derive(Debug)]

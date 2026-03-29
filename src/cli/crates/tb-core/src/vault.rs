@@ -9,7 +9,7 @@ use serde::{Deserialize, Serialize};
 use crate::error::{Result, TcbError};
 
 // ---------------------------------------------------------------------------
-// Protocol types (must match tcb-vault's protocol.rs exactly)
+// Protocol types (must match tb-vault's protocol.rs exactly)
 // ---------------------------------------------------------------------------
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -78,7 +78,7 @@ pub struct SecretInfo {
 // ---------------------------------------------------------------------------
 
 fn socket_path() -> String {
-    format!("/tmp/tcb-vault-{}.sock", getuid())
+    format!("/tmp/tb-vault-{}.sock", getuid())
 }
 
 pub struct VaultClient {
@@ -235,16 +235,16 @@ pub fn ensure_running() -> Result<()> {
         return Ok(());
     }
 
-    // Find the tcb-vault binary next to the current executable.
+    // Find the tb-vault binary next to the current executable.
     let current_exe = std::env::current_exe()
         .map_err(|e| TcbError::VaultError(format!("cannot determine current exe: {e}")))?;
     let exe_dir = current_exe.parent().ok_or_else(|| {
         TcbError::VaultError("cannot determine exe directory".into())
     })?;
-    let vault_bin = exe_dir.join("tcb-vault");
+    let vault_bin = exe_dir.join("tb-vault");
     if !vault_bin.exists() {
         return Err(TcbError::VaultError(format!(
-            "tcb-vault binary not found at {}",
+            "tb-vault binary not found at {}",
             vault_bin.display()
         )));
     }
@@ -255,7 +255,7 @@ pub fn ensure_running() -> Result<()> {
         .stdout(Stdio::null())
         .stderr(Stdio::null())
         .spawn()
-        .map_err(|e| TcbError::VaultError(format!("failed to spawn tcb-vault: {e}")))?;
+        .map_err(|e| TcbError::VaultError(format!("failed to spawn tb-vault: {e}")))?;
 
     // Poll for up to 3 seconds.
     for _ in 0..30 {
@@ -266,6 +266,6 @@ pub fn ensure_running() -> Result<()> {
     }
 
     Err(TcbError::VaultError(
-        "tcb-vault did not start within 3 seconds".into(),
+        "tb-vault did not start within 3 seconds".into(),
     ))
 }

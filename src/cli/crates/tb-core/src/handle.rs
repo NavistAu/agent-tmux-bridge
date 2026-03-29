@@ -4,10 +4,10 @@ use std::path::PathBuf;
 
 /// Directory for handle file storage.
 fn handles_dir() -> PathBuf {
-    PathBuf::from("/tmp/tcb-handles")
+    PathBuf::from("/tmp/tb-handles")
 }
 
-/// Async command handle — persisted as JSON in /tmp/tcb-handles/.
+/// Async command handle — persisted as JSON in /tmp/tb-handles/.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Handle {
     pub id: String,

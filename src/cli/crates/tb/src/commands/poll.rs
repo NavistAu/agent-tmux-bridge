@@ -1,24 +1,24 @@
-use tcb_core::capture;
-use tcb_core::handle::Handle;
-use tcb_core::output::{print_json, PollResponse};
+use tb_core::capture;
+use tb_core::handle::Handle;
+use tb_core::output::{print_json, PollResponse};
 
 pub fn run(handle_id: &str, plain: bool) {
     let mut handle = match Handle::load(handle_id) {
         Ok(h) => h,
-        Err(e) => tcb_core::output::print_error(&e.to_string()),
+        Err(e) => tb_core::output::print_error(&e.to_string()),
     };
 
     if let Err(e) = capture::poll_handle(&mut handle) {
-        tcb_core::output::print_error(&e.to_string());
+        tb_core::output::print_error(&e.to_string());
     }
 
     // Detect stabilization: capture pane twice 50ms apart, compare
     let stabilized = if handle.status == "running" {
         match (
-            tcb_core::tmux::capture_pane(&handle.pane_id, 500),
+            tb_core::tmux::capture_pane(&handle.pane_id, 500),
             {
                 std::thread::sleep(std::time::Duration::from_millis(50));
-                tcb_core::tmux::capture_pane(&handle.pane_id, 500)
+                tb_core::tmux::capture_pane(&handle.pane_id, 500)
             },
         ) {
             (Ok(a), Ok(b)) => a == b,

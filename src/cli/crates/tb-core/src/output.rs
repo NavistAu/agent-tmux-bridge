@@ -11,13 +11,13 @@ pub struct PaneInfo {
     pub locked: Option<String>,
 }
 
-/// Response from `tcb list`.
+/// Response from `tb list`.
 #[derive(Debug, Serialize)]
 pub struct ListResponse {
     pub panes: Vec<PaneInfo>,
 }
 
-/// Response from `tcb read`.
+/// Response from `tb read`.
 #[derive(Debug, Serialize)]
 pub struct ReadResponse {
     pub pane: PaneInfo,
@@ -25,7 +25,7 @@ pub struct ReadResponse {
     pub lines: usize,
 }
 
-/// Response from `tcb status`.
+/// Response from `tb status`.
 #[derive(Debug, Serialize)]
 pub struct StatusResponse {
     pub pane: PaneInfo,
@@ -34,7 +34,7 @@ pub struct StatusResponse {
     pub secrets_available: Vec<String>,
 }
 
-/// Response from `tcb find`.
+/// Response from `tb find`.
 #[derive(Debug, Serialize)]
 pub struct FindResponse {
     pub matches: Vec<FindMatch>,
@@ -46,14 +46,14 @@ pub struct FindMatch {
     pub matched_line: String,
 }
 
-/// Response from `tcb send`.
+/// Response from `tb send`.
 #[derive(Debug, Serialize)]
 pub struct SendResponse {
     pub status: String,
     pub pane: PaneInfo,
 }
 
-/// Response from `tcb signal`.
+/// Response from `tb signal`.
 #[derive(Debug, Serialize)]
 pub struct SignalResponse {
     pub status: String,
@@ -61,7 +61,7 @@ pub struct SignalResponse {
     pub key: String,
 }
 
-/// Response from `tcb mark`.
+/// Response from `tb mark`.
 #[derive(Debug, Serialize)]
 pub struct MarkResponse {
     pub status: String,
@@ -69,7 +69,7 @@ pub struct MarkResponse {
     pub pane_id: String,
 }
 
-/// Response from `tcb run`.
+/// Response from `tb run`.
 #[derive(Debug, Serialize)]
 pub struct RunResponse {
     pub status: String,
@@ -82,7 +82,7 @@ pub struct RunResponse {
     pub elapsed: String,
 }
 
-/// Response from `tcb start`.
+/// Response from `tb start`.
 #[derive(Debug, Serialize)]
 pub struct StartResponse {
     pub handle: String,
@@ -91,7 +91,7 @@ pub struct StartResponse {
     pub command: String,
 }
 
-/// Response from `tcb poll`.
+/// Response from `tb poll`.
 #[derive(Debug, Serialize)]
 pub struct PollResponse {
     pub handle: String,
@@ -103,7 +103,7 @@ pub struct PollResponse {
     pub elapsed: Option<String>,
 }
 
-/// Response from `tcb cancel`.
+/// Response from `tb cancel`.
 #[derive(Debug, Serialize)]
 pub struct CancelResponse {
     pub handle: String,
@@ -112,7 +112,7 @@ pub struct CancelResponse {
     pub elapsed: Option<String>,
 }
 
-/// Response from `tcb probe`.
+/// Response from `tb probe`.
 #[derive(Debug, Serialize)]
 pub struct ProbeResponse {
     pub pane: PaneInfo,
@@ -125,7 +125,7 @@ pub struct ProbeResponse {
     pub injected_indicator: Option<String>,
 }
 
-/// Response from `tcb mode`.
+/// Response from `tb mode`.
 #[derive(Debug, Serialize)]
 pub struct ModeResponse {
     pub pane: PaneInfo,

@@ -34,12 +34,12 @@ struct CompiledRule {
     keyword_matcher: Option<AhoCorasick>,
 }
 
-/// Get the path for a config file in ~/.config/tcb/.
+/// Get the path for a config file in ~/.config/tb/.
 fn dirs_path(filename: &str) -> Option<std::path::PathBuf> {
     let home = std::env::var("HOME").ok()?;
     let path = std::path::PathBuf::from(home)
         .join(".config")
-        .join("tcb")
+        .join("tb")
         .join(filename);
     if path.exists() {
         Some(path)
@@ -59,7 +59,7 @@ impl HeuristicScanner {
                     Ok(r) => r,
                     Err(e) => {
                         eprintln!(
-                            "tcb: skipping rule '{}': invalid regex: {}",
+                            "tb: skipping rule '{}': invalid regex: {}",
                             rule.id, e
                         );
                         return None;
@@ -90,7 +90,7 @@ impl HeuristicScanner {
     }
 
     /// Load the scanner from the bundled default rules, with an optional
-    /// override file at `~/.config/tcb/gitleaks.toml`. If the override file
+    /// override file at `~/.config/tb/gitleaks.toml`. If the override file
     /// exists and parses, it completely replaces the defaults.
     pub fn from_defaults() -> Self {
         use super::defaults::DEFAULT_RULES_TOML;

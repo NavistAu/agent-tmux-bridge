@@ -1,7 +1,7 @@
 use std::collections::HashMap;
 use std::time::Instant;
 
-use tcb_core::heuristic::HeuristicScanner;
+use tb_core::heuristic::HeuristicScanner;
 
 struct Secret {
     name: String,

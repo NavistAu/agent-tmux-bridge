@@ -1,11 +1,11 @@
-use tcb_core::output::{print_json, ProbeResponse};
-use tcb_core::pane;
-use tcb_core::probe::{self, ProbeConfig};
+use tb_core::output::{print_json, ProbeResponse};
+use tb_core::pane;
+use tb_core::probe::{self, ProbeConfig};
 
 pub fn probe(target: &str, force: bool, key_char: Option<String>, normal: bool) {
     let (pane_id, info) = match pane::resolve_target(target, force) {
         Ok(r) => r,
-        Err(e) => tcb_core::output::print_error(&e.to_string()),
+        Err(e) => tb_core::output::print_error(&e.to_string()),
     };
 
     let config = ProbeConfig {
@@ -15,7 +15,7 @@ pub fn probe(target: &str, force: bool, key_char: Option<String>, normal: bool) 
 
     let result = match probe::calibrate(&pane_id, &config) {
         Ok(r) => r,
-        Err(e) => tcb_core::output::print_error(&e.to_string()),
+        Err(e) => tb_core::output::print_error(&e.to_string()),
     };
 
     print_json(&ProbeResponse {

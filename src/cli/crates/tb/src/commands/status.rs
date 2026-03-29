@@ -1,11 +1,11 @@
-use tcb_core::output::{print_json, StatusResponse};
-use tcb_core::pane;
-use tcb_core::vault;
+use tb_core::output::{print_json, StatusResponse};
+use tb_core::pane;
+use tb_core::vault;
 
 pub fn run(target: &str, force: bool, plain: bool) {
     let (_, info) = match pane::resolve_target(target, force) {
         Ok(r) => r,
-        Err(e) => tcb_core::output::print_error(&e.to_string()),
+        Err(e) => tb_core::output::print_error(&e.to_string()),
     };
 
     let (vault_running, secrets_available) = match vault::VaultClient::connect() {

@@ -371,17 +371,17 @@ dependencies = [
 ]
 
 [[package]]
-name = "tcb"
+name = "tb"
 version = "2.0.0-alpha.1"
 dependencies = [
  "clap",
  "serde",
  "serde_json",
- "tcb-core",
+ "tb-core",
 ]
 
 [[package]]
-name = "tcb-core"
+name = "tb-core"
 version = "2.0.0-alpha.1"
 dependencies = [
  "aho-corasick",
@@ -395,13 +395,13 @@ dependencies = [
 ]
 
 [[package]]
-name = "tcb-vault"
+name = "tb-vault"
 version = "2.0.0-alpha.1"
 dependencies = [
  "nix",
  "serde",
  "serde_json",
- "tcb-core",
+ "tb-core",
  "thiserror",
  "tokio",
 ]

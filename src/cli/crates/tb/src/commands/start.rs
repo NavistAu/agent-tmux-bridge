@@ -1,16 +1,16 @@
-use tcb_core::capture;
-use tcb_core::output::{print_json, StartResponse};
-use tcb_core::pane;
+use tb_core::capture;
+use tb_core::output::{print_json, StartResponse};
+use tb_core::pane;
 
 pub fn run(target: &str, command: &str, force: bool, plain: bool) {
     let (pane_id, info) = match pane::resolve_target(target, force) {
         Ok(r) => r,
-        Err(e) => tcb_core::output::print_error(&e.to_string()),
+        Err(e) => tb_core::output::print_error(&e.to_string()),
     };
 
     let handle = match capture::start_command(&pane_id, info.name.as_deref(), command) {
         Ok(h) => h,
-        Err(e) => tcb_core::output::print_error(&e.to_string()),
+        Err(e) => tb_core::output::print_error(&e.to_string()),
     };
 
     if plain {

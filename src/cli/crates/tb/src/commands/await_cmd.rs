@@ -1,17 +1,17 @@
 use std::time::Duration;
-use tcb_core::capture;
-use tcb_core::handle::Handle;
-use tcb_core::output::{print_json, RunResponse};
-use tcb_core::pane;
+use tb_core::capture;
+use tb_core::handle::Handle;
+use tb_core::output::{print_json, RunResponse};
+use tb_core::pane;
 
 pub fn run(handle_id: &str, timeout: u64, plain: bool) {
     let mut handle = match Handle::load(handle_id) {
         Ok(h) => h,
-        Err(e) => tcb_core::output::print_error(&e.to_string()),
+        Err(e) => tb_core::output::print_error(&e.to_string()),
     };
 
     if let Err(e) = capture::await_handle(&mut handle, Duration::from_secs(timeout)) {
-        tcb_core::output::print_error(&e.to_string());
+        tb_core::output::print_error(&e.to_string());
     }
 
     let raw_diff = handle.diff.unwrap_or_default();
@@ -22,7 +22,7 @@ pub fn run(handle_id: &str, timeout: u64, plain: bool) {
     } else {
         let pane_info = handle.pane_name.as_deref()
             .and_then(|name| pane::get_pane_info(name).ok())
-            .unwrap_or_else(|| tcb_core::output::PaneInfo {
+            .unwrap_or_else(|| tb_core::output::PaneInfo {
                 name: handle.pane_name.clone(),
                 id: handle.pane_id.clone(),
                 host: "unknown".to_string(),

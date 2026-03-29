@@ -3,7 +3,7 @@ use clap::Parser;
 mod commands;
 
 #[derive(Parser)]
-#[command(name = "tcb", about = "tmux-claude-bridge: shared workspace CLI")]
+#[command(name = "tb", about = "tmux-claude-bridge: shared workspace CLI")]
 struct Cli {
     #[command(subcommand)]
     command: Commands,
@@ -96,13 +96,13 @@ enum Commands {
 
     /// Check status of an async command
     Poll {
-        /// Handle ID from tcb start
+        /// Handle ID from tb start
         handle: String,
     },
 
     /// Block until an async command completes
     Await {
-        /// Handle ID from tcb start
+        /// Handle ID from tb start
         handle: String,
         /// Timeout in seconds
         #[arg(long, default_value = "30")]
@@ -111,7 +111,7 @@ enum Commands {
 
     /// Cancel a running async command
     Cancel {
-        /// Handle ID from tcb start
+        /// Handle ID from tb start
         handle: String,
     },
 

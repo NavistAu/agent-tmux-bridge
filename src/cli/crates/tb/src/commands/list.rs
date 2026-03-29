@@ -1,10 +1,10 @@
-use tcb_core::output::{print_json, ListResponse};
-use tcb_core::pane;
+use tb_core::output::{print_json, ListResponse};
+use tb_core::pane;
 
 pub fn run(show_all: bool, plain: bool) {
     let panes = match pane::list_panes() {
         Ok(p) => p,
-        Err(e) => tcb_core::output::print_error(&e.to_string()),
+        Err(e) => tb_core::output::print_error(&e.to_string()),
     };
 
     let panes = if show_all {

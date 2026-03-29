@@ -1,8 +1,8 @@
 use std::io::Read;
 
-use tcb_core::output::{print_error, print_json};
-use tcb_core::pane;
-use tcb_core::vault;
+use tb_core::output::{print_error, print_json};
+use tb_core::pane;
+use tb_core::vault;
 
 /// Parse a TTL string into seconds.
 ///

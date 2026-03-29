@@ -1,11 +1,11 @@
-use tcb_core::output::{print_json, FindMatch, FindResponse};
-use tcb_core::pane;
-use tcb_core::tmux;
+use tb_core::output::{print_json, FindMatch, FindResponse};
+use tb_core::pane;
+use tb_core::tmux;
 
 pub fn run(pattern: &str, plain: bool) {
     let panes = match pane::list_panes() {
         Ok(p) => p,
-        Err(e) => tcb_core::output::print_error(&e.to_string()),
+        Err(e) => tb_core::output::print_error(&e.to_string()),
     };
 
     let mut matches = Vec::new();

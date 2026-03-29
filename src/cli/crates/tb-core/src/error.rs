@@ -5,10 +5,10 @@ pub enum TcbError {
     #[error("tmux pane '{0}' not found")]
     PaneNotFound(String),
 
-    #[error("pane '{0}' is not registered — use `tcb mark` first")]
+    #[error("pane '{0}' is not registered — use `tb mark` first")]
     PaneNotRegistered(String),
 
-    #[error("codeword '{0}' not found — use `tcb list` to see registered panes")]
+    #[error("codeword '{0}' not found — use `tb list` to see registered panes")]
     CodewordNotFound(String),
 
     #[error("codeword '{0}' is already in use by pane {1}")]

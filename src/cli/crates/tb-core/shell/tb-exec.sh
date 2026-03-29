@@ -1,10 +1,10 @@
-# tcb shell integration — compatible with bash and zsh
-# Source via: eval "$(tcb shell-init)"
+# tb shell integration — compatible with bash and zsh
+# Source via: eval "$(tb shell-init)"
 
-__tcb_exec() {
+__tb_exec() {
     local seq="$1"
     shift
-    local outfile="/tmp/tcb-out-${seq}"
+    local outfile="/tmp/tb-out-${seq}"
     local old_umask
     old_umask=$(umask)
     umask 077
@@ -19,13 +19,13 @@ __tcb_exec() {
     # Restore umask
     umask "$old_umask"
 
-    # Signal completion to tcb
-    tmux wait-for -S "tcb-${seq}"
+    # Signal completion to tb
+    tmux wait-for -S "tb-${seq}"
 
     return "$rc"
 }
 
-# Register capture mode with tmux so tcb can auto-detect
+# Register capture mode with tmux so tb can auto-detect
 if [ -n "$TMUX_PANE" ]; then
-    tmux set-option -p -t "$TMUX_PANE" "@tcb_mode" "shell-integration" 2>/dev/null
+    tmux set-option -p -t "$TMUX_PANE" "@tb_mode" "shell-integration" 2>/dev/null
 fi

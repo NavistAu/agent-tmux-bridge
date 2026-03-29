@@ -20,11 +20,11 @@ use tokio::sync::{Mutex, Notify};
 /// Returns the path for the vault Unix socket.
 fn socket_path() -> PathBuf {
     let uid = getuid();
-    PathBuf::from(format!("/tmp/tcb-vault-{}.sock", uid))
+    PathBuf::from(format!("/tmp/tb-vault-{}.sock", uid))
 }
 
 /// Query tmux for codewords assigned to live panes.
-/// Returns a list of codeword strings (the `@tcb_name` option value for each pane).
+/// Returns a list of codeword strings (the `@tb_name` option value for each pane).
 fn get_live_pane_codewords() -> Vec<String> {
     // Get all pane IDs
     let output = match std::process::Command::new("tmux")
@@ -48,7 +48,7 @@ fn get_live_pane_codewords() -> Vec<String> {
     let mut codewords = Vec::new();
     for pane_id in &pane_ids {
         if let Ok(o) = std::process::Command::new("tmux")
-            .args(["show-options", "-p", "-t", pane_id, "-v", "@tcb_name"])
+            .args(["show-options", "-p", "-t", pane_id, "-v", "@tb_name"])
             .output()
         {
             if o.status.success() {
@@ -179,9 +179,9 @@ async fn handle_request(
                 .unwrap()
                 .as_nanos() as u64
                 ^ std::process::id() as u64;
-            let capture_file = format!("/tmp/tcb-capture-{:x}", random_suffix);
+            let capture_file = format!("/tmp/tb-capture-{:x}", random_suffix);
             let shell_cmd = format!(
-                "stty -echo; read -r __tcb_val; stty echo; printf '%s' \"$__tcb_val\" > {}; unset __tcb_val\n",
+                "stty -echo; read -r __tb_val; stty echo; printf '%s' \"$__tb_val\" > {}; unset __tb_val\n",
                 shell_escape(&capture_file)
             );
             let cmd_status = std::process::Command::new("tmux")
@@ -267,7 +267,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         std::fs::set_permissions(&path, perms)?;
     }
 
-    eprintln!("tcb-vault: listening on {}", path.display());
+    eprintln!("tb-vault: listening on {}", path.display());
 
     let store = Arc::new(Mutex::new(SecretStore::new()));
     let shutdown = Arc::new(Notify::new());
@@ -293,12 +293,12 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                         });
                     }
                     Err(e) => {
-                        eprintln!("tcb-vault: accept error: {}", e);
+                        eprintln!("tb-vault: accept error: {}", e);
                     }
                 }
             }
             _ = accept_shutdown.notified() => {
-                eprintln!("tcb-vault: shutting down");
+                eprintln!("tb-vault: shutting down");
                 break;
             }
         }
@@ -306,7 +306,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 
     // Clean up socket file on shutdown
     let _ = std::fs::remove_file(&path);
-    eprintln!("tcb-vault: socket removed, exiting");
+    eprintln!("tb-vault: socket removed, exiting");
 
     Ok(())
 }
@@ -346,7 +346,7 @@ async fn handle_connection(
         let mut resp_json = match serde_json::to_string(&response) {
             Ok(j) => j,
             Err(e) => {
-                eprintln!("tcb-vault: failed to serialize response: {}", e);
+                eprintln!("tb-vault: failed to serialize response: {}", e);
                 continue;
             }
         };
@@ -377,21 +377,21 @@ async fn background_task(store: Arc<Mutex<SecretStore>>, shutdown: Arc<Notify>) 
                 // Purge expired secrets
                 let expired = s.purge_expired();
                 for name in &expired {
-                    eprintln!("tcb-vault: purged expired secret '{}'", name);
+                    eprintln!("tb-vault: purged expired secret '{}'", name);
                 }
 
                 // Purge secrets with dead panes
                 let live_codewords = get_live_pane_codewords();
                 let dead = s.purge_dead_panes(&live_codewords);
                 for name in &dead {
-                    eprintln!("tcb-vault: purged dead-pane secret '{}'", name);
+                    eprintln!("tb-vault: purged dead-pane secret '{}'", name);
                 }
 
                 // Auto-shutdown: if store is empty for 60s continuous
                 if s.is_empty() {
                     match idle_since {
                         Some(since) if since.elapsed().as_secs() >= 60 => {
-                            eprintln!("tcb-vault: idle for 60s, shutting down");
+                            eprintln!("tb-vault: idle for 60s, shutting down");
                             drop(s);
                             shutdown.notify_waiters();
                             return;

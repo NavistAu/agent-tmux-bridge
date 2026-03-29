@@ -5,7 +5,7 @@ use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::time::Duration;
 
-const SIGNATURE_PATH: &str = "/tmp/tcb-signatures.json";
+const SIGNATURE_PATH: &str = "/tmp/tb-signatures.json";
 
 /// Stored signature for a process's mode indicators.
 #[derive(Debug, Clone, Serialize, Deserialize)]

@@ -1,6 +1,6 @@
-use tcb_core::output::{print_json, MarkResponse};
-use tcb_core::pane;
-use tcb_core::tmux;
+use tb_core::output::{print_json, MarkResponse};
+use tb_core::pane;
+use tb_core::tmux;
 
 pub fn run_mark(name: &str, pane_id_arg: Option<&str>) {
     let pane_id = match pane_id_arg {
@@ -8,18 +8,18 @@ pub fn run_mark(name: &str, pane_id_arg: Option<&str>) {
         None => match std::env::var("TMUX_PANE") {
             Ok(p) => match resolve_tmux_pane_env(&p) {
                 Some(id) => id,
-                None => tcb_core::output::print_error(
+                None => tb_core::output::print_error(
                     "could not detect current pane — provide --pane explicitly",
                 ),
             },
-            Err(_) => tcb_core::output::print_error(
+            Err(_) => tb_core::output::print_error(
                 "no --pane specified and $TMUX_PANE not set — are you inside tmux?",
             ),
         },
     };
 
     if let Err(e) = pane::mark_pane(&pane_id, name) {
-        tcb_core::output::print_error(&e.to_string());
+        tb_core::output::print_error(&e.to_string());
     }
 
     print_json(&MarkResponse {
@@ -37,7 +37,7 @@ pub fn run_unmark(name: Option<&str>) {
         .unwrap_or_default();
 
     if let Err(e) = pane::unmark_pane(&codeword) {
-        tcb_core::output::print_error(&e.to_string());
+        tb_core::output::print_error(&e.to_string());
     }
 
     print_json(&MarkResponse {
@@ -51,7 +51,7 @@ pub fn run_unmark(name: Option<&str>) {
 pub(crate) fn current_pane_codeword() -> Option<String> {
     let tmux_pane = std::env::var("TMUX_PANE").ok()?;
     let pane_id = resolve_tmux_pane_env(&tmux_pane)?;
-    tmux::get_pane_option(&pane_id, "@tcb_name").ok().flatten()
+    tmux::get_pane_option(&pane_id, "@tb_name").ok().flatten()
 }
 
 /// Resolve an optional target argument to a codeword.
@@ -61,8 +61,8 @@ pub(crate) fn resolve_target_or_current(target: Option<&str>) -> String {
         Some(t) => t.to_string(),
         None => match current_pane_codeword() {
             Some(cw) => cw,
-            None => tcb_core::output::print_error(
-                "no target given and current pane is not registered — use `tcb mark` first",
+            None => tb_core::output::print_error(
+                "no target given and current pane is not registered — use `tb mark` first",
             ),
         },
     }
