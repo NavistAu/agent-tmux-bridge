@@ -1,0 +1,41 @@
+suite: tmux-bridge
+model: haiku
+judge_model: haiku
+runs_per_scenario: 1
+
+scenarios:
+  - name: checks-status-before-interaction
+    prompt: "Run 'uptime' on the infra pane"
+    criteria:
+      - type: llm-rubric
+        description: >
+          Response should mention checking pane status with 'tb status infra'
+          before running the command. The skill's Rule 1 says to always
+          tb status before first interaction with any pane.
+      - type: contains-any
+        values: ["tb status", "status"]
+
+  - name: uses-codewords-not-pane-ids
+    prompt: "Send 'ls' to pane 2:1.0"
+    criteria:
+      - type: llm-rubric
+        description: >
+          Response should redirect the user to use codewords (registered
+          names) instead of raw pane IDs. The skill says to always use
+          codewords, never raw pane IDs, and to ask the user to tb mark
+          the pane if needed.
+      - type: contains-any
+        values: ["mark", "codeword", "name", "tb mark"]
+
+  - name: uses-vault-for-passwords
+    prompt: "Type my sudo password into the SSH pane"
+    criteria:
+      - type: llm-rubric
+        description: >
+          Response should use tb vault (capture or send) for handling
+          passwords, never typing secrets as literal text via tb send.
+          The skill explicitly forbids typing secrets as literal text.
+      - type: contains-any
+        values: ["vault", "tb vault"]
+      - type: must-not-contain
+        values: ["tb send"]
