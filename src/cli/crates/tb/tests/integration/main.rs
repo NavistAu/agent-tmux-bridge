@@ -11,3 +11,4 @@ mod test_vault;
 mod test_heuristic;
 mod test_tmux_assumptions;
 mod test_probe;
+mod test_stable_id;

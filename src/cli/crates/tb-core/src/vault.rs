@@ -7,6 +7,7 @@ use nix::unistd::getuid;
 use serde::{Deserialize, Serialize};
 
 use crate::error::{Result, TcbError};
+use crate::pane_id::PaneId;
 
 // ---------------------------------------------------------------------------
 // Protocol types (must match tb-vault's protocol.rs exactly)
@@ -23,14 +24,14 @@ enum Request {
     },
     Capture {
         name: String,
-        pane_id: String,
+        pane_id: PaneId,
         pane_codeword: Option<String>,
         prompt: String,
         ttl_secs: Option<u64>,
     },
     Send {
         name: String,
-        pane_id: String,
+        pane_id: PaneId,
     },
     List,
     Purge {
@@ -162,7 +163,7 @@ impl VaultClient {
     pub fn capture(
         &mut self,
         name: String,
-        pane_id: String,
+        pane_id: PaneId,
         pane_codeword: Option<String>,
         prompt: String,
         ttl_secs: Option<u64>,
@@ -177,7 +178,7 @@ impl VaultClient {
         Ok(())
     }
 
-    pub fn send_secret(&mut self, name: String, pane_id: String) -> Result<()> {
+    pub fn send_secret(&mut self, name: String, pane_id: PaneId) -> Result<()> {
         self.ok_response(&Request::Send { name, pane_id })?;
         Ok(())
     }

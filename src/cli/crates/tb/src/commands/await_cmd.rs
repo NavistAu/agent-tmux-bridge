@@ -24,7 +24,8 @@ pub fn run(handle_id: &str, timeout: u64, plain: bool) {
             .and_then(|name| pane::get_pane_info(name).ok())
             .unwrap_or_else(|| tb_core::output::PaneInfo {
                 name: handle.pane_name.clone(),
-                id: handle.pane_id.clone(),
+                id: handle.pane_id.to_string(),
+                stable_id: handle.pane_id.clone(),
                 host: "unknown".to_string(),
                 cwd: String::new(),
                 cmd: String::new(),

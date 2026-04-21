@@ -1,5 +1,6 @@
 use crate::capture::{get_pane_command, strip_ansi};
 use crate::error::Result;
+use crate::pane_id::PaneId;
 use crate::tmux;
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
@@ -98,11 +99,11 @@ fn last_line(capture: &str) -> String {
 }
 
 /// Wait for pane content to stabilize with a short interval (two captures 50ms apart).
-fn wait_stable_short(pane_id: &str) -> Result<()> {
+fn wait_stable_short(pane: &PaneId) -> Result<()> {
     std::thread::sleep(Duration::from_millis(50));
-    let first = tmux::capture_pane(pane_id, 500)?;
+    let first = tmux::capture_pane(pane, 500)?;
     std::thread::sleep(Duration::from_millis(50));
-    let second = tmux::capture_pane(pane_id, 500)?;
+    let second = tmux::capture_pane(pane, 500)?;
     if first != second {
         // One more round
         std::thread::sleep(Duration::from_millis(50));
@@ -115,8 +116,8 @@ fn wait_stable_short(pane_id: &str) -> Result<()> {
 /// Sends `{key_char}123` to the pane, examines the diff to detect whether the
 /// pane is in insert mode (all chars appear) or normal mode (key_char was
 /// interpreted as a vi command).
-pub fn calibrate(pane_id: &str, config: &ProbeConfig) -> Result<ProbeResult> {
-    let process = get_pane_command(pane_id)?;
+pub fn calibrate(pane: &PaneId, config: &ProbeConfig) -> Result<ProbeResult> {
+    let process = get_pane_command(pane)?;
 
     // Check cache first
     let store = SignatureStore::load();
@@ -133,14 +134,14 @@ pub fn calibrate(pane_id: &str, config: &ProbeConfig) -> Result<ProbeResult> {
     }
 
     // Capture before state
-    let before = strip_ansi(&tmux::capture_pane(pane_id, 500)?);
+    let before = strip_ansi(&tmux::capture_pane(pane, 500)?);
 
     // Send the probe sequence: key_char + "123"
-    tmux::send_keys(pane_id, &format!("{}123", config.key_char), true)?;
-    wait_stable_short(pane_id)?;
+    tmux::send_keys(pane, &format!("{}123", config.key_char), true)?;
+    wait_stable_short(pane)?;
 
     // Capture after state and compute diff
-    let after = strip_ansi(&tmux::capture_pane(pane_id, 500)?);
+    let after = strip_ansi(&tmux::capture_pane(pane, 500)?);
     let diff = crate::capture::compute_diff(&before, &after);
 
     // Detect mode from the diff
@@ -156,21 +157,21 @@ pub fn calibrate(pane_id: &str, config: &ProbeConfig) -> Result<ProbeResult> {
     // Clean up: backspace to remove injected characters
     let bs_count = if detected_mode == "insert" { 4 } else { 3 };
     for _ in 0..bs_count {
-        tmux::send_keys_raw(pane_id, &["BSpace"])?;
+        tmux::send_keys_raw(pane, &["BSpace"])?;
     }
-    wait_stable_short(pane_id)?;
+    wait_stable_short(pane)?;
 
     // Capture insert mode signature (current state after cleanup)
-    let insert_capture = strip_ansi(&tmux::capture_pane(pane_id, 500)?);
+    let insert_capture = strip_ansi(&tmux::capture_pane(pane, 500)?);
     let insert_snapshot = last_line(&insert_capture);
 
     // Switch to normal mode and capture
-    tmux::send_keys_raw(pane_id, &["Escape"])?;
+    tmux::send_keys_raw(pane, &["Escape"])?;
     // Wait 800ms for tmux escape-time to elapse
     std::thread::sleep(Duration::from_millis(800));
-    wait_stable_short(pane_id)?;
+    wait_stable_short(pane)?;
 
-    let normal_capture = strip_ansi(&tmux::capture_pane(pane_id, 500)?);
+    let normal_capture = strip_ansi(&tmux::capture_pane(pane, 500)?);
     let normal_snapshot = last_line(&normal_capture);
 
     // Compute signature diff between insert and normal snapshots
@@ -187,8 +188,8 @@ pub fn calibrate(pane_id: &str, config: &ProbeConfig) -> Result<ProbeResult> {
 
     // If end_in_insert, send key_char to return to insert mode
     if config.end_in_insert {
-        tmux::send_keys(pane_id, &config.key_char, true)?;
-        wait_stable_short(pane_id)?;
+        tmux::send_keys(pane, &config.key_char, true)?;
+        wait_stable_short(pane)?;
     }
 
     // Store the signature
@@ -218,8 +219,8 @@ pub fn calibrate(pane_id: &str, config: &ProbeConfig) -> Result<ProbeResult> {
 ///
 /// Compares the current last line of the pane against stored insert/normal
 /// snapshots to determine the current mode without injecting any keystrokes.
-pub fn check_mode(pane_id: &str) -> Result<ModeCheckResult> {
-    let process = get_pane_command(pane_id)?;
+pub fn check_mode(pane: &PaneId) -> Result<ModeCheckResult> {
+    let process = get_pane_command(pane)?;
 
     let store = SignatureStore::load();
     let sig = match store.get(&process) {
@@ -243,7 +244,7 @@ pub fn check_mode(pane_id: &str) -> Result<ModeCheckResult> {
         });
     }
 
-    let capture = strip_ansi(&tmux::capture_pane(pane_id, 500)?);
+    let capture = strip_ansi(&tmux::capture_pane(pane, 500)?);
     let current = last_line(&capture);
 
     let mode = if current == sig.insert_snapshot {

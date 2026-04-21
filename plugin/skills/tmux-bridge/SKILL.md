@@ -15,7 +15,9 @@ Work alongside the user in their tmux sessions. Both sides see the same panes.
 |---------|-------------|
 | `tb list` | Show all panes with registration status |
 | `tb mark <name> --pane <id>` | Register a pane with a codeword |
-| `tb unmark <name>` | Unregister a pane |
+| `tb unmark [name]` | Unregister a pane (defaults to current pane) |
+| `tb clear` | Unregister all panes |
+| `tb prune` | Unregister marks for panes that no longer exist |
 | `tb status <name>` | Show pane state (host, cwd, process) |
 | `tb run <name> <cmd>` | Execute command and capture output (blocks) |
 | `tb send <name> <text>` | Send text to a pane (no capture) |

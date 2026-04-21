@@ -4,6 +4,9 @@ pub mod handle;
 pub mod heuristic;
 pub mod output;
 pub mod pane;
+pub mod pane_id;
 pub mod probe;
 pub mod tmux;
 pub mod vault;
+
+pub use pane_id::PaneId;

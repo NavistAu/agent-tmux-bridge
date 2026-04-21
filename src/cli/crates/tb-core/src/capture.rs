@@ -1,5 +1,6 @@
 use crate::error::{Result, TcbError};
 use crate::handle::Handle;
+use crate::pane_id::PaneId;
 use crate::tmux;
 use similar::TextDiff;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
@@ -24,15 +25,15 @@ pub struct RunResult {
 }
 
 /// Run a command synchronously: capture, send, stabilize, capture, diff.
-pub fn run_command(pane_id: &str, cmd: &str, timeout: Duration) -> Result<RunResult> {
-    let before = strip_ansi(&tmux::capture_pane(pane_id, 500)?);
+pub fn run_command(pane: &PaneId, cmd: &str, timeout: Duration) -> Result<RunResult> {
+    let before = strip_ansi(&tmux::capture_pane(pane, 500)?);
 
-    tmux::send_keys(pane_id, cmd, true)?;
-    tmux::send_enter(pane_id)?;
+    tmux::send_keys(pane, cmd, true)?;
+    tmux::send_enter(pane)?;
 
-    let after = wait_for_stabilization(pane_id, timeout)?;
+    let after = wait_for_stabilization(pane, timeout)?;
     let diff = compute_diff(&before, &after);
-    let pane_cmd = get_pane_command(pane_id)?;
+    let pane_cmd = get_pane_command(pane)?;
 
     Ok(RunResult {
         command: cmd.to_string(),
@@ -45,21 +46,21 @@ pub fn run_command(pane_id: &str, cmd: &str, timeout: Duration) -> Result<RunRes
 
 /// Wait for pane content to stabilize after sending a command.
 /// Returns the stabilized pane content (already ANSI-stripped).
-fn wait_for_stabilization(pane_id: &str, timeout: Duration) -> Result<String> {
+fn wait_for_stabilization(pane: &PaneId, timeout: Duration) -> Result<String> {
     let start = Instant::now();
     std::thread::sleep(Duration::from_millis(50));
-    let mut last = strip_ansi(&tmux::capture_pane(pane_id, 500)?);
+    let mut last = strip_ansi(&tmux::capture_pane(pane, 500)?);
 
     loop {
         if start.elapsed() > timeout {
             return Err(TcbError::Timeout(timeout.as_secs()));
         }
-        if !tmux::pane_exists(pane_id)? {
+        if !tmux::pane_exists(pane)? {
             return Err(TcbError::CaptureError("pane died during command".into()));
         }
 
         std::thread::sleep(Duration::from_millis(50));
-        let current = strip_ansi(&tmux::capture_pane(pane_id, 500)?);
+        let current = strip_ansi(&tmux::capture_pane(pane, 500)?);
 
         if current == last {
             return Ok(current);
@@ -69,9 +70,9 @@ fn wait_for_stabilization(pane_id: &str, timeout: Duration) -> Result<String> {
 }
 
 /// Get the current command running in a pane.
-pub fn get_pane_command(pane_id: &str) -> Result<String> {
+pub fn get_pane_command(pane: &PaneId) -> Result<String> {
     let format = "#{pane_current_command}";
-    let output = tmux::tmux_cmd(&["display-message", "-t", pane_id, "-p", format])?;
+    let output = tmux::tmux_cmd(&["display-message", "-t", pane.as_str(), "-p", format])?;
     Ok(output.trim().to_string())
 }
 
@@ -146,16 +147,18 @@ pub fn strip_ansi(s: &str) -> String {
 }
 
 /// Start a command asynchronously. Returns a handle for tracking.
-pub fn start_command(pane_id: &str, pane_name: Option<&str>, cmd: &str) -> Result<Handle> {
-    let before = strip_ansi(&tmux::capture_pane(pane_id, 500)?);
+pub fn start_command(pane: &PaneId, pane_name: Option<&str>, cmd: &str) -> Result<Handle> {
+    let before = strip_ansi(&tmux::capture_pane(pane, 500)?);
 
-    tmux::send_keys(pane_id, cmd, true)?;
-    tmux::send_enter(pane_id)?;
+    tmux::send_keys(pane, cmd, true)?;
+    tmux::send_enter(pane)?;
 
     let id = generate_seq_id();
+    let server_pid = tmux::server_pid()?;
     let handle = Handle {
         id,
-        pane_id: pane_id.to_string(),
+        pane_id: pane.clone(),
+        server_pid,
         pane_name: pane_name.map(|s| s.to_string()),
         command: cmd.to_string(),
         status: "running".to_string(),

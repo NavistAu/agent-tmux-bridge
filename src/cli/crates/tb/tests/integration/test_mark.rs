@@ -66,6 +66,77 @@ fn test_mark_and_unmark() {
 }
 
 #[test]
+fn test_unmark_without_name_uses_current_pane() {
+    let results = docker_test(&[
+        // Mark current pane (shell runs inside PANE1 via $TMUX_PANE)
+        TestStep::Tcb(&["mark", "self-test"]),
+        // Unmark with no argument — should fall back to current pane
+        TestStep::Tcb(&["unmark"]),
+        TestStep::Tcb(&["list"]),
+    ]);
+
+    results[0].assert_success();
+    results[1].assert_success();
+    let json = results[1].json();
+    assert_eq!(json["status"], "unmarked");
+    assert_eq!(json["name"], "self-test");
+
+    results[2].assert_success();
+    let list = results[2].json();
+    let panes = list["panes"].as_array().unwrap();
+    assert!(
+        !panes.iter().any(|p| p["name"] == "self-test"),
+        "should not find 'self-test' after unmark"
+    );
+}
+
+#[test]
+fn test_clear_removes_all_marks() {
+    let results = docker_test(&[
+        TestStep::Tcb(&["mark", "one", "--pane", "$PANE1"]),
+        TestStep::Tcb(&["mark", "two", "--pane", "$PANE2"]),
+        TestStep::Tcb(&["clear"]),
+        TestStep::Tcb(&["list"]),
+    ]);
+
+    results[0].assert_success();
+    results[1].assert_success();
+    results[2].assert_success();
+    let json = results[2].json();
+    assert_eq!(json["status"], "cleared");
+    let cleared = json["cleared"].as_array().unwrap();
+    assert_eq!(cleared.len(), 2);
+
+    results[3].assert_success();
+    let list = results[3].json();
+    let panes = list["panes"].as_array().unwrap();
+    assert!(panes.is_empty(), "list should be empty after clear: {panes:?}");
+}
+
+#[test]
+fn test_prune_is_noop_when_all_panes_live() {
+    let results = docker_test(&[
+        TestStep::Tcb(&["mark", "alive", "--pane", "$PANE1"]),
+        TestStep::Tcb(&["prune"]),
+        TestStep::Tcb(&["list"]),
+    ]);
+
+    results[0].assert_success();
+    results[1].assert_success();
+    let json = results[1].json();
+    assert_eq!(json["status"], "pruned");
+    assert!(
+        json["cleared"].as_array().unwrap().is_empty(),
+        "prune should remove nothing when all panes exist"
+    );
+
+    results[2].assert_success();
+    let list = results[2].json();
+    let panes = list["panes"].as_array().unwrap();
+    assert!(panes.iter().any(|p| p["name"] == "alive"));
+}
+
+#[test]
 fn test_mark_duplicate_codeword_fails() {
     let results = docker_test(&[
         TestStep::Tcb(&["mark", "web", "--pane", "$PANE1"]),

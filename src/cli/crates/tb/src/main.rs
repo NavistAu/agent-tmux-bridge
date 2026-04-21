@@ -86,6 +86,12 @@ enum Commands {
         name: Option<String>,
     },
 
+    /// Unregister all panes
+    Clear,
+
+    /// Unregister marks for panes that no longer exist
+    Prune,
+
     /// Start a command asynchronously, return a handle
     Start {
         /// Pane codeword (or raw ID with --force)
@@ -226,6 +232,8 @@ fn main() {
         }
         Commands::Mark { name, pane } => commands::mark::run_mark(&name, pane.as_deref()),
         Commands::Unmark { name } => commands::mark::run_unmark(name.as_deref()),
+        Commands::Clear => commands::mark::run_clear(),
+        Commands::Prune => commands::mark::run_prune(),
         Commands::Start { target, command } => {
             commands::start::run(&target, &command, cli.force, cli.plain)
         }

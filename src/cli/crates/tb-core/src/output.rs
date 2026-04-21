@@ -1,10 +1,17 @@
+use crate::pane_id::PaneId;
 use serde::Serialize;
 
 /// Pane status info, included in every pane-targeting response.
+///
+/// `stable_id` is the canonical identity (`%N`, stable within the tmux server).
+/// `id` is the current display coordinate (`session:window.pane`) and may
+/// become stale if windows/panes renumber. Consumers doing identity work
+/// should use `stable_id`; consumers rendering human-readable output use `id`.
 #[derive(Debug, Clone, Serialize)]
 pub struct PaneInfo {
     pub name: Option<String>,
     pub id: String,
+    pub stable_id: PaneId,
     pub host: String,
     pub cwd: String,
     pub cmd: String,
@@ -67,6 +74,20 @@ pub struct MarkResponse {
     pub status: String,
     pub name: String,
     pub pane_id: String,
+}
+
+/// Entry describing a single cleared/pruned mark.
+#[derive(Debug, Serialize)]
+pub struct ClearedMark {
+    pub name: String,
+    pub pane_id: String,
+}
+
+/// Response from `tb clear` and `tb prune`.
+#[derive(Debug, Serialize)]
+pub struct ClearResponse {
+    pub status: String,
+    pub cleared: Vec<ClearedMark>,
 }
 
 /// Response from `tb run`.

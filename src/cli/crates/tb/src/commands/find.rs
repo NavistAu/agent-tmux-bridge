@@ -10,7 +10,7 @@ pub fn run(pattern: &str, plain: bool) {
 
     let mut matches = Vec::new();
     for pane_info in panes {
-        let content = match tmux::capture_pane(&pane_info.id, 100) {
+        let content = match tmux::capture_pane(&pane_info.stable_id, 100) {
             Ok(c) => c,
             Err(_) => continue,
         };

@@ -1,39 +1,39 @@
-use tb_core::output::{print_json, MarkResponse};
+use tb_core::output::{print_json, ClearResponse, ClearedMark, MarkResponse};
 use tb_core::pane;
+use tb_core::pane_id::PaneId;
 use tb_core::tmux;
 
 pub fn run_mark(name: &str, pane_id_arg: Option<&str>) {
-    let pane_id = match pane_id_arg {
-        Some(id) => id.to_string(),
-        None => match std::env::var("TMUX_PANE") {
-            Ok(p) => match resolve_tmux_pane_env(&p) {
-                Some(id) => id,
-                None => tb_core::output::print_error(
-                    "could not detect current pane — provide --pane explicitly",
-                ),
-            },
-            Err(_) => tb_core::output::print_error(
+    let pane = match pane_id_arg {
+        Some(id) => match tmux::resolve_to_pane_id(id) {
+            Ok(p) => p,
+            Err(e) => tb_core::output::print_error(&e.to_string()),
+        },
+        None => match current_pane_id() {
+            Some(p) => p,
+            None => tb_core::output::print_error(
                 "no --pane specified and $TMUX_PANE not set — are you inside tmux?",
             ),
         },
     };
 
-    if let Err(e) = pane::mark_pane(&pane_id, name) {
+    if let Err(e) = pane::mark_pane(&pane, name) {
         tb_core::output::print_error(&e.to_string());
     }
 
     print_json(&MarkResponse {
         status: "marked".to_string(),
         name: name.to_string(),
-        pane_id: pane_id.clone(),
+        pane_id: pane.to_string(),
     });
 }
 
 pub fn run_unmark(name: Option<&str>) {
     let codeword = resolve_target_or_current(name);
 
-    // Resolve pane ID before unmarking
+    // Resolve pane id before unmarking (for the response)
     let pane_id = pane::resolve_codeword(&codeword)
+        .map(|p| p.to_string())
         .unwrap_or_default();
 
     if let Err(e) = pane::unmark_pane(&codeword) {
@@ -43,15 +43,73 @@ pub fn run_unmark(name: Option<&str>) {
     print_json(&MarkResponse {
         status: "unmarked".to_string(),
         name: codeword,
-        pane_id: pane_id.clone(),
+        pane_id,
     });
+}
+
+pub fn run_clear() {
+    let panes = match pane::list_panes() {
+        Ok(p) => p,
+        Err(e) => tb_core::output::print_error(&e.to_string()),
+    };
+
+    let mut cleared = Vec::new();
+    for pane_info in panes {
+        let Some(name) = pane_info.name else { continue };
+        if pane::unmark_pane(&name).is_ok() {
+            cleared.push(ClearedMark {
+                name,
+                pane_id: pane_info.stable_id.to_string(),
+            });
+        }
+    }
+
+    print_json(&ClearResponse {
+        status: "cleared".to_string(),
+        cleared,
+    });
+}
+
+pub fn run_prune() {
+    let panes = match pane::list_panes() {
+        Ok(p) => p,
+        Err(e) => tb_core::output::print_error(&e.to_string()),
+    };
+
+    let mut pruned = Vec::new();
+    for pane_info in panes {
+        let Some(name) = pane_info.name else { continue };
+        let exists = tmux::pane_exists(&pane_info.stable_id).unwrap_or(false);
+        if exists {
+            continue;
+        }
+        if pane::unmark_pane(&name).is_ok() {
+            pruned.push(ClearedMark {
+                name,
+                pane_id: pane_info.stable_id.to_string(),
+            });
+        }
+    }
+
+    print_json(&ClearResponse {
+        status: "pruned".to_string(),
+        cleared: pruned,
+    });
+}
+
+/// Look up the `PaneId` of the current pane via $TMUX_PANE.
+///
+/// `TMUX_PANE` is always set to the `%N` form by tmux itself, so this is a
+/// direct parse with no tmux round-trip.
+pub(crate) fn current_pane_id() -> Option<PaneId> {
+    let tmux_pane = std::env::var("TMUX_PANE").ok()?;
+    PaneId::parse(&tmux_pane).ok()
 }
 
 /// Look up the codeword (@tb_name) of the current pane via $TMUX_PANE.
 pub(crate) fn current_pane_codeword() -> Option<String> {
-    let tmux_pane = std::env::var("TMUX_PANE").ok()?;
-    let pane_id = resolve_tmux_pane_env(&tmux_pane)?;
-    tmux::get_pane_option(&pane_id, "@tb_name").ok().flatten()
+    let pane = current_pane_id()?;
+    tmux::get_pane_option(&pane, "@tb_name").ok().flatten()
 }
 
 /// Resolve an optional target argument to a codeword.
@@ -66,13 +124,4 @@ pub(crate) fn resolve_target_or_current(target: Option<&str>) -> String {
             ),
         },
     }
-}
-
-/// Resolve $TMUX_PANE (%123) to session:window.pane format.
-fn resolve_tmux_pane_env(tmux_pane: &str) -> Option<String> {
-    let format = "#{session_name}:#{window_index}.#{pane_index}";
-    tmux::tmux_cmd(&["display-message", "-t", tmux_pane, "-p", format])
-        .ok()
-        .map(|s| s.trim().to_string())
-        .filter(|s| !s.is_empty())
 }

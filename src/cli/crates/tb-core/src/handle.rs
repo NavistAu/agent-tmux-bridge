@@ -1,4 +1,6 @@
 use crate::error::{Result, TcbError};
+use crate::pane_id::PaneId;
+use crate::tmux;
 use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
 
@@ -8,10 +10,17 @@ fn handles_dir() -> PathBuf {
 }
 
 /// Async command handle — persisted as JSON in /tmp/tb-handles/.
+///
+/// `pane_id` is the stable `%N` id; `server_pid` tags the tmux server that
+/// issued that id. If the tmux server restarts, `%N` is reassigned, so we
+/// use `server_pid` to detect stale handles and reject them on load.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Handle {
     pub id: String,
-    pub pane_id: String,
+    pub pane_id: PaneId,
+    /// tmux server PID at handle creation. Used to invalidate the handle
+    /// if the server has since restarted (which resets all `%N` ids).
+    pub server_pid: String,
     pub pane_name: Option<String>,
     pub command: String,
     /// "running", "completed", "cancelled", "pane_dead"
@@ -47,6 +56,11 @@ impl Handle {
     }
 
     /// Load a handle from disk by ID.
+    ///
+    /// Validates that the handle's `server_pid` matches the current tmux
+    /// server. If the server has restarted (or is gone), the handle file is
+    /// deleted and `HandleNotFound` is returned — a stale `%N` cannot be
+    /// meaningfully acted on.
     pub fn load(id: &str) -> Result<Handle> {
         let path = handles_dir().join(format!("{id}.json"));
         let json = std::fs::read_to_string(&path).map_err(|e| {
@@ -56,8 +70,20 @@ impl Handle {
                 TcbError::Io(e)
             }
         })?;
-        serde_json::from_str(&json)
-            .map_err(|e| TcbError::CaptureError(format!("deserialize handle: {e}")))
+        let handle: Handle = serde_json::from_str(&json).map_err(|_| {
+            // Corrupt or incompatible file — remove it and report not-found.
+            let _ = std::fs::remove_file(&path);
+            TcbError::HandleNotFound(id.to_string())
+        })?;
+
+        match tmux::server_pid() {
+            Ok(pid) if pid == handle.server_pid => Ok(handle),
+            _ => {
+                // Server gone or restarted — handle refers to a dead %N.
+                let _ = std::fs::remove_file(&path);
+                Err(TcbError::HandleNotFound(id.to_string()))
+            }
+        }
     }
 
     /// Delete handle file from disk.
@@ -95,6 +121,53 @@ impl Handle {
         }
         Ok(ids)
     }
+
+    /// Remove handle files whose `server_pid` does not match the current
+    /// tmux server (or whose files are corrupt). Returns the number of
+    /// files deleted.
+    ///
+    /// Called at the top of `tb start` to keep `/tmp/tb-handles/` from
+    /// accumulating orphaned state after tmux server restarts.
+    pub fn gc_stale() -> Result<u32> {
+        let dir = handles_dir();
+        if !dir.exists() {
+            return Ok(0);
+        }
+        let current_pid = tmux::server_pid().ok();
+        let mut removed = 0u32;
+        for entry in std::fs::read_dir(&dir).map_err(TcbError::Io)? {
+            let entry = match entry {
+                Ok(e) => e,
+                Err(_) => continue,
+            };
+            let path = entry.path();
+            if path.extension().and_then(|e| e.to_str()) != Some("json") {
+                continue;
+            }
+            let json = match std::fs::read_to_string(&path) {
+                Ok(j) => j,
+                Err(_) => continue,
+            };
+            let handle: Handle = match serde_json::from_str(&json) {
+                Ok(h) => h,
+                Err(_) => {
+                    // Corrupt or old-format file — remove.
+                    if std::fs::remove_file(&path).is_ok() {
+                        removed += 1;
+                    }
+                    continue;
+                }
+            };
+            let stale = match &current_pid {
+                Some(pid) => *pid != handle.server_pid,
+                None => true, // server gone entirely
+            };
+            if stale && std::fs::remove_file(&path).is_ok() {
+                removed += 1;
+            }
+        }
+        Ok(removed)
+    }
 }
 
 #[cfg(test)]
@@ -104,7 +177,8 @@ mod tests {
     fn test_handle() -> Handle {
         Handle {
             id: "test-handle-123".to_string(),
-            pane_id: "main:0.0".to_string(),
+            pane_id: PaneId::parse("%0").unwrap(),
+            server_pid: "99999".to_string(),
             pane_name: Some("infra".to_string()),
             command: "echo hello".to_string(),
             status: "running".to_string(),
@@ -117,24 +191,21 @@ mod tests {
     }
 
     #[test]
-    fn test_handle_save_load_delete() {
+    fn test_handle_save_and_delete() {
         let handle = test_handle();
         handle.save().unwrap();
-
-        let loaded = Handle::load(&handle.id).unwrap();
-        assert_eq!(loaded.id, handle.id);
-        assert_eq!(loaded.pane_id, handle.pane_id);
-        assert_eq!(loaded.command, handle.command);
-        assert_eq!(loaded.status, "running");
-
+        // Don't call load() — it validates server_pid which won't match in a
+        // test env. Just verify save wrote something and delete cleans up.
+        let path = handles_dir().join(format!("{}.json", handle.id));
+        assert!(path.exists());
         handle.delete();
-        assert!(Handle::load(&handle.id).is_err());
+        assert!(!path.exists());
     }
 
     #[test]
     fn test_handle_load_nonexistent() {
         let result = Handle::load("nonexistent-handle-xyz");
-        assert!(result.is_err());
+        assert!(matches!(result, Err(TcbError::HandleNotFound(_))));
     }
 
     #[test]
@@ -165,5 +236,18 @@ mod tests {
         let back: Handle = serde_json::from_str(&json).unwrap();
         assert_eq!(back.id, handle.id);
         assert_eq!(back.pane_name, handle.pane_name);
+        assert_eq!(back.pane_id, handle.pane_id);
+        assert_eq!(back.server_pid, handle.server_pid);
+    }
+
+    #[test]
+    fn test_gc_stale_removes_corrupt_files() {
+        let dir = handles_dir();
+        std::fs::create_dir_all(&dir).unwrap();
+        let corrupt_path = dir.join("gc-corrupt-test.json");
+        std::fs::write(&corrupt_path, "{not valid json").unwrap();
+        let removed = Handle::gc_stale().unwrap();
+        assert!(removed >= 1);
+        assert!(!corrupt_path.exists());
     }
 }

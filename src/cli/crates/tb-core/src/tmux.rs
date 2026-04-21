@@ -1,4 +1,5 @@
 use crate::error::{Result, TcbError};
+use crate::pane_id::PaneId;
 use std::process::Command;
 use std::time::{Duration, Instant};
 
@@ -31,9 +32,26 @@ pub fn tmux_cmd(args: &[&str]) -> Result<String> {
     Ok(String::from_utf8_lossy(&output.stdout).to_string())
 }
 
-/// Check if a raw pane ID exists in tmux.
-pub fn pane_exists(pane_id: &str) -> Result<bool> {
-    match tmux_cmd(&["list-panes", "-t", pane_id, "-F", "#{pane_id}"]) {
+/// Resolve an arbitrary tmux pane target (coordinate, %N, or any form tmux
+/// accepts as `-t`) to a canonical `PaneId`.
+///
+/// Use this at every user-input boundary (CLI args, env vars that may not
+/// already be `%N`). Inside tb, prefer working with `PaneId` directly.
+pub fn resolve_to_pane_id(target: &str) -> Result<PaneId> {
+    let out = tmux_cmd(&["display-message", "-t", target, "-p", "#{pane_id}"])?;
+    PaneId::parse(out.trim())
+}
+
+/// Get the PID of the running tmux server. Stable for the life of the server,
+/// changes across server restarts — useful for detecting stale persisted state.
+pub fn server_pid() -> Result<String> {
+    let out = tmux_cmd(&["display-message", "-p", "#{pid}"])?;
+    Ok(out.trim().to_string())
+}
+
+/// Check if a pane still exists in tmux.
+pub fn pane_exists(pane: &PaneId) -> Result<bool> {
+    match tmux_cmd(&["list-panes", "-t", pane.as_str(), "-F", "#{pane_id}"]) {
         Ok(_) => Ok(true),
         Err(TcbError::TmuxCommand(_)) => Ok(false),
         Err(e) => Err(e),
@@ -41,11 +59,11 @@ pub fn pane_exists(pane_id: &str) -> Result<bool> {
 }
 
 /// Capture pane content. `lines` is how many lines of scrollback to include.
-pub fn capture_pane(pane_id: &str, lines: u32) -> Result<String> {
+pub fn capture_pane(pane: &PaneId, lines: u32) -> Result<String> {
     tmux_cmd(&[
         "capture-pane",
         "-t",
-        pane_id,
+        pane.as_str(),
         "-p",
         "-S",
         &format!("-{lines}"),
@@ -53,8 +71,8 @@ pub fn capture_pane(pane_id: &str, lines: u32) -> Result<String> {
 }
 
 /// Send keys to a pane. If `literal` is true, uses -l flag (literal text).
-pub fn send_keys(pane_id: &str, keys: &str, literal: bool) -> Result<()> {
-    let mut args = vec!["send-keys", "-t", pane_id];
+pub fn send_keys(pane: &PaneId, keys: &str, literal: bool) -> Result<()> {
+    let mut args = vec!["send-keys", "-t", pane.as_str()];
     if literal {
         args.push("-l");
     }
@@ -64,20 +82,20 @@ pub fn send_keys(pane_id: &str, keys: &str, literal: bool) -> Result<()> {
 }
 
 /// Send Enter key to a pane.
-pub fn send_enter(pane_id: &str) -> Result<()> {
-    tmux_cmd(&["send-keys", "-t", pane_id, "Enter"])?;
+pub fn send_enter(pane: &PaneId) -> Result<()> {
+    tmux_cmd(&["send-keys", "-t", pane.as_str(), "Enter"])?;
     Ok(())
 }
 
 /// Send a signal key (C-c, C-d, Escape, etc.) to a pane.
-pub fn send_signal(pane_id: &str, key: &str) -> Result<()> {
-    tmux_cmd(&["send-keys", "-t", pane_id, key])?;
+pub fn send_signal(pane: &PaneId, key: &str) -> Result<()> {
+    tmux_cmd(&["send-keys", "-t", pane.as_str(), key])?;
     Ok(())
 }
 
 /// Get a tmux option from a pane. Returns None if option is not set.
-pub fn get_pane_option(pane_id: &str, option: &str) -> Result<Option<String>> {
-    match tmux_cmd(&["show-options", "-p", "-t", pane_id, "-v", option]) {
+pub fn get_pane_option(pane: &PaneId, option: &str) -> Result<Option<String>> {
+    match tmux_cmd(&["show-options", "-p", "-t", pane.as_str(), "-v", option]) {
         Ok(val) => {
             let trimmed = val.trim().to_string();
             if trimmed.is_empty() {
@@ -92,14 +110,14 @@ pub fn get_pane_option(pane_id: &str, option: &str) -> Result<Option<String>> {
 }
 
 /// Set a tmux user option on a pane.
-pub fn set_pane_option(pane_id: &str, option: &str, value: &str) -> Result<()> {
-    tmux_cmd(&["set-option", "-p", "-t", pane_id, option, value])?;
+pub fn set_pane_option(pane: &PaneId, option: &str, value: &str) -> Result<()> {
+    tmux_cmd(&["set-option", "-p", "-t", pane.as_str(), option, value])?;
     Ok(())
 }
 
 /// Unset a tmux user option on a pane.
-pub fn unset_pane_option(pane_id: &str, option: &str) -> Result<()> {
-    tmux_cmd(&["set-option", "-p", "-t", pane_id, "-u", option])?;
+pub fn unset_pane_option(pane: &PaneId, option: &str) -> Result<()> {
+    tmux_cmd(&["set-option", "-p", "-t", pane.as_str(), "-u", option])?;
     Ok(())
 }
 
@@ -141,21 +159,21 @@ pub fn wait_for(channel: &str, timeout: Duration) -> Result<()> {
 /// Send raw tmux key names (without -l flag) to a pane.
 /// Unlike `send_keys`, this does not use the -l flag, so key names like
 /// "BSpace", "Escape", "Enter" are interpreted as tmux key names.
-pub fn send_keys_raw(pane_id: &str, keys: &[&str]) -> Result<()> {
-    let mut args = vec!["send-keys", "-t", pane_id];
+pub fn send_keys_raw(pane: &PaneId, keys: &[&str]) -> Result<()> {
+    let mut args = vec!["send-keys", "-t", pane.as_str()];
     args.extend_from_slice(keys);
     tmux_cmd(&args)?;
     Ok(())
 }
 
 /// Start pipe-pane, streaming pane output to a file.
-pub fn pipe_pane_start(pane_id: &str, file: &str) -> Result<()> {
-    tmux_cmd(&["pipe-pane", "-t", pane_id, &format!("cat >> '{file}'")])?;
+pub fn pipe_pane_start(pane: &PaneId, file: &str) -> Result<()> {
+    tmux_cmd(&["pipe-pane", "-t", pane.as_str(), &format!("cat >> '{file}'")])?;
     Ok(())
 }
 
 /// Stop pipe-pane on a pane.
-pub fn pipe_pane_stop(pane_id: &str) -> Result<()> {
-    tmux_cmd(&["pipe-pane", "-t", pane_id])?;
+pub fn pipe_pane_stop(pane: &PaneId) -> Result<()> {
+    tmux_cmd(&["pipe-pane", "-t", pane.as_str()])?;
     Ok(())
 }
