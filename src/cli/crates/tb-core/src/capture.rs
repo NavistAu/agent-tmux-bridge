@@ -1,5 +1,5 @@
 use crate::error::{Result, TcbError};
-use crate::handle::Handle;
+use crate::handle::{CaptureStrategy, Handle};
 use crate::pane_id::PaneId;
 use crate::sentinel::{self, ShellSyntax};
 use crate::tmux;
@@ -242,12 +242,45 @@ pub fn strip_ansi(s: &str) -> String {
 /// Start a command asynchronously. Returns a handle for tracking.
 pub fn start_command(pane: &PaneId, pane_name: Option<&str>, cmd: &str) -> Result<Handle> {
     let before = strip_ansi(&tmux::capture_pane(pane, 500)?);
-
-    tmux::send_keys(pane, cmd, true)?;
-    tmux::send_enter(pane)?;
-
+    let (kind, norm_cmd) = crate::pane_kind::detect_full(pane)?;
     let id = generate_seq_id();
     let server_pid = tmux::server_pid()?;
+
+    let (strategy, nonce, pipe_file) = match kind {
+        crate::pane_kind::PaneKind::Shell | crate::pane_kind::PaneKind::Ssh => {
+            let syntax = if matches!(kind, crate::pane_kind::PaneKind::Shell) && norm_cmd == "fish" {
+                ShellSyntax::Fish
+            } else {
+                ShellSyntax::Posix
+            };
+            let nonce = generate_seq_id();
+            let pipe_file = format!("/tmp/tb-pipe-{nonce}");
+            {
+                use std::os::unix::fs::OpenOptionsExt;
+                let _ = std::fs::OpenOptions::new()
+                    .create(true).truncate(true).write(true).mode(0o600)
+                    .open(&pipe_file);
+            }
+            // Build the wrapped command first so a malformed command (e.g.
+            // trailing `&`) fails before we attach the pipe.
+            let wrapped = sentinel::build_sentinel(cmd, syntax, &nonce)?;
+            // On pipe failure remove the temp file and propagate, so we never
+            // persist a Sentinel handle pointing at a pipe that never started.
+            tmux::pipe_pane_start(pane, &pipe_file).map_err(|e| {
+                let _ = std::fs::remove_file(Path::new(&pipe_file));
+                e
+            })?;
+            tmux::send_keys(pane, &wrapped, true)?;
+            tmux::send_enter(pane)?;
+            (CaptureStrategy::Sentinel, Some(nonce), Some(pipe_file))
+        }
+        _ => {
+            tmux::send_keys(pane, cmd, true)?;
+            tmux::send_enter(pane)?;
+            (CaptureStrategy::Diff, None, None)
+        }
+    };
+
     let handle = Handle {
         id,
         pane_id: pane.clone(),
@@ -260,11 +293,11 @@ pub fn start_command(pane: &PaneId, pane_name: Option<&str>, cmd: &str) -> Resul
         diff: None,
         elapsed: None,
         last_poll_snapshot: None,
-        pane_kind: None,
-        capture_strategy: crate::handle::CaptureStrategy::Diff,
-        nonce: None,
+        pane_kind: Some(kind),
+        capture_strategy: strategy,
+        nonce,
         wait_channel: None,
-        pipe_file: None,
+        pipe_file,
         exit_code: None,
     };
     handle.save()?;
@@ -290,21 +323,41 @@ pub fn poll_handle(handle: &mut Handle) -> Result<()> {
     }
 
     let current = strip_ansi(&tmux::capture_pane(&handle.pane_id, 500)?);
-    handle.diff = Some(compute_diff(&handle.before_snapshot, &current));
 
-    // Detect completion: content is the same as the previous poll AND
-    // different from the before-snapshot (i.e., something happened and
-    // the output has stabilized).
-    if current != handle.before_snapshot {
-        if let Some(ref last) = handle.last_poll_snapshot {
-            if &current == last {
+    match handle.capture_strategy {
+        CaptureStrategy::Sentinel => {
+            let nonce = handle.nonce.clone().unwrap_or_default();
+            let pipe = handle.pipe_file.clone().unwrap_or_default();
+            let content = std::fs::read_to_string(&pipe).unwrap_or_default();
+            if let Some(code) = crate::sentinel::find_exit(&content, &nonce) {
+                let diff_raw = compute_diff(&handle.before_snapshot, &current);
+                handle.diff = Some(crate::sentinel::strip_sentinel(&diff_raw, &nonce));
+                handle.exit_code = Some(code);
                 handle.status = "completed".to_string();
                 handle.elapsed = Some(handle.compute_elapsed());
+                let _ = tmux::pipe_pane_stop(&handle.pane_id);
+                let _ = std::fs::remove_file(&pipe);
+            } else {
+                handle.diff = Some(crate::sentinel::strip_sentinel(
+                    &compute_diff(&handle.before_snapshot, &current),
+                    &nonce,
+                ));
             }
+        }
+        _ => {
+            handle.diff = Some(compute_diff(&handle.before_snapshot, &current));
+            if current != handle.before_snapshot {
+                if let Some(ref last) = handle.last_poll_snapshot {
+                    if &current == last {
+                        handle.status = "completed".to_string();
+                        handle.elapsed = Some(handle.compute_elapsed());
+                    }
+                }
+            }
+            handle.last_poll_snapshot = Some(current);
         }
     }
 
-    handle.last_poll_snapshot = Some(current);
     handle.save()?;
     Ok(())
 }
@@ -315,11 +368,43 @@ pub fn await_handle(handle: &mut Handle, timeout: Duration) -> Result<()> {
         return Ok(());
     }
 
-    let after = wait_for_stabilization(&handle.pane_id, timeout)?;
-    let diff = compute_diff(&handle.before_snapshot, &after);
+    match handle.capture_strategy {
+        CaptureStrategy::Sentinel => {
+            let nonce = handle.nonce.clone().unwrap_or_default();
+            let pipe = handle.pipe_file.clone().unwrap_or_default();
+            let start = Instant::now();
+            loop {
+                if start.elapsed() > timeout {
+                    // The command is still running — leave the pipe attached and
+                    // the handle "running" so a later poll/await can still detect
+                    // completion. Do NOT tear down here.
+                    return Err(TcbError::Timeout(timeout.as_secs()));
+                }
+                if !tmux::pane_exists(&handle.pane_id)? {
+                    handle.status = "pane_dead".to_string();
+                    break;
+                }
+                let content = std::fs::read_to_string(&pipe).unwrap_or_default();
+                if let Some(code) = crate::sentinel::find_exit(&content, &nonce) {
+                    let after = strip_ansi(&tmux::capture_pane(&handle.pane_id, 500)?);
+                    let diff_raw = compute_diff(&handle.before_snapshot, &after);
+                    handle.diff = Some(crate::sentinel::strip_sentinel(&diff_raw, &nonce));
+                    handle.exit_code = Some(code);
+                    handle.status = "completed".to_string();
+                    break;
+                }
+                std::thread::sleep(Duration::from_millis(50));
+            }
+            let _ = tmux::pipe_pane_stop(&handle.pane_id);
+            let _ = std::fs::remove_file(&pipe);
+        }
+        _ => {
+            let after = wait_for_stabilization(&handle.pane_id, timeout)?;
+            handle.diff = Some(compute_diff(&handle.before_snapshot, &after));
+            handle.status = "completed".to_string();
+        }
+    }
 
-    handle.status = "completed".to_string();
-    handle.diff = Some(diff);
     handle.elapsed = Some(handle.compute_elapsed());
     handle.save()?;
     Ok(())
@@ -329,6 +414,13 @@ pub fn await_handle(handle: &mut Handle, timeout: Duration) -> Result<()> {
 pub fn cancel_handle(handle: &mut Handle) -> Result<()> {
     if handle.status != "running" {
         return Ok(());
+    }
+
+    if handle.capture_strategy == CaptureStrategy::Sentinel {
+        let _ = tmux::pipe_pane_stop(&handle.pane_id);
+        if let Some(ref pipe) = handle.pipe_file {
+            let _ = std::fs::remove_file(pipe);
+        }
     }
 
     tmux::send_signal(&handle.pane_id, "C-c")?;
