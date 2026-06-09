@@ -19,9 +19,9 @@ pub fn compute_diff(before: &str, after: &str) -> String {
 
 /// Result of running a command in a pane.
 ///
-/// Invariant: `diff` is the cleaned output presented to the caller (sentinel
-/// noise stripped). `before`/`after` are the raw pane captures — `after` may
-/// still contain the sentinel line, so callers should prefer `diff`.
+/// Invariant: `diff` is the cleaned output presented to the caller. On the
+/// sentinel path `after` is a raw capture that may still contain the sentinel
+/// line (the integration path leaves no marker); callers should prefer `diff`.
 pub struct RunResult {
     pub command: String,
     pub before: String,
@@ -97,6 +97,33 @@ pub fn run_command(pane: &PaneId, cmd: &str, timeout: Duration) -> Result<RunRes
     let (kind, norm_cmd) = crate::pane_kind::detect_full(pane)?;
 
     let (after, exit_code) = match kind {
+        crate::pane_kind::PaneKind::Shell if is_integrated(pane) => {
+            let nonce = safe_nonce();
+            tmux::set_pane_option(pane, "@tb_pending", &nonce)?;
+            tmux::send_keys(pane, cmd, true)?;   // verbatim — no wrapper
+            tmux::send_enter(pane)?;
+            let (code, after) = match await_integration(pane, &nonce, timeout) {
+                Ok(r) => r,
+                Err(e) => {
+                    // On timeout/error, clear @tb_pending so a stale nonce can't
+                    // be mis-consumed by a later command's preexec, and drop the
+                    // nonce-keyed options rather than leaking them.
+                    let _ = tmux::unset_pane_option(pane, "@tb_pending");
+                    let _ = tmux::unset_pane_option(pane, &format!("@tb_done_{nonce}"));
+                    let _ = tmux::unset_pane_option(pane, &format!("@tb_exit_{nonce}"));
+                    return Err(e);
+                }
+            };
+            let diff = compute_diff(&before, &after);  // no sentinel to strip
+            return Ok(RunResult {
+                command: cmd.to_string(),
+                before,
+                after,
+                diff,
+                pane_current_command: get_pane_command(pane)?,
+                exit_code: code,
+            });
+        }
         crate::pane_kind::PaneKind::Shell | crate::pane_kind::PaneKind::Ssh => {
             // ssh: remote shell unknown -> POSIX. local: fish gets fish syntax.
             let syntax = if matches!(kind, crate::pane_kind::PaneKind::Shell) && norm_cmd == "fish" {
@@ -167,6 +194,57 @@ pub fn get_pane_command(pane: &PaneId) -> Result<String> {
     let format = "#{pane_current_command}";
     let output = tmux::tmux_cmd(&["display-message", "-t", pane.as_str(), "-p", format])?;
     Ok(output.trim().to_string())
+}
+
+/// True if the pane has shell integration active (set by `tb init`).
+fn is_integrated(pane: &PaneId) -> bool {
+    matches!(tmux::get_pane_option(pane, "@tb_integrated"), Ok(Some(_)))
+}
+
+/// Generate a nonce safe for tmux option/channel names ([A-Za-z0-9_]).
+fn safe_nonce() -> String {
+    generate_seq_id().replace('-', "_")
+}
+
+/// Block until the integration hooks publish completion for `nonce`, or
+/// timeout. Source of truth is the persisted `@tb_done_<nonce>` option;
+/// `wait-for` is only a wake hint (so a completion that landed before we
+/// started waiting is never missed). Returns (exit_code, after_capture).
+fn await_integration(
+    pane: &PaneId,
+    nonce: &str,
+    timeout: Duration,
+) -> Result<(Option<i32>, String)> {
+    let done_opt = format!("@tb_done_{nonce}");
+    let exit_opt = format!("@tb_exit_{nonce}");
+    let channel = format!("tb_done_{nonce}");
+    let start = Instant::now();
+    loop {
+        if matches!(tmux::get_pane_option(pane, &done_opt), Ok(Some(_))) {
+            let code = tmux::get_pane_option(pane, &exit_opt)
+                .ok()
+                .flatten()
+                .and_then(|s| s.trim().parse::<i32>().ok());
+            // Clear all three options BEFORE capturing — if capture errors we
+            // still don't leak them. `@tb_pending` is normally cleared by the
+            // shell's preexec hook, but clear it defensively so a stale nonce
+            // can never be mis-consumed by the next command's preexec.
+            let _ = tmux::unset_pane_option(pane, &done_opt);
+            let _ = tmux::unset_pane_option(pane, &exit_opt);
+            let _ = tmux::unset_pane_option(pane, "@tb_pending");
+            let after = strip_ansi(&tmux::capture_pane(pane, 500)?);
+            return Ok((code, after));
+        }
+        if start.elapsed() > timeout {
+            return Err(TcbError::Timeout(timeout.as_secs()));
+        }
+        if !tmux::pane_exists(pane)? {
+            return Err(TcbError::CaptureError("pane died during command".into()));
+        }
+        // Wake hint: returns on signal or its own short timeout; we re-check
+        // the option either way.
+        let _ = tmux::wait_for(&channel, Duration::from_millis(500));
+    }
 }
 
 /// Generate a unique sequence ID for coordinating capture.
