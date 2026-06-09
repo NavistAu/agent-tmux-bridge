@@ -17,12 +17,16 @@ pub enum CaptureStrategy {
     Diff,
 }
 
-/// Directory for handle file storage.
+/// Directory for handle file storage. Uses the system temp dir (honoring
+/// `$TMPDIR`) so it lands in a writable, per-user location rather than a
+/// hardcoded `/tmp`. Resolved consistently across all tb invocations of the
+/// same user/session, so handles written by `tb start` are found by `tb poll`.
 fn handles_dir() -> PathBuf {
-    PathBuf::from("/tmp/tb-handles")
+    std::env::temp_dir().join("tb-handles")
 }
 
-/// Async command handle — persisted as JSON in /tmp/tb-handles/.
+/// Async command handle — persisted as JSON in the temp handles dir (see
+/// `handles_dir`, honoring `$TMPDIR`).
 ///
 /// `pane_id` is the stable `%N` id; `server_pid` tags the tmux server that
 /// issued that id. If the tmux server restarts, `%N` is reassigned, so we
@@ -158,7 +162,7 @@ impl Handle {
     /// tmux server (or whose files are corrupt). Returns the number of
     /// files deleted.
     ///
-    /// Called at the top of `tb start` to keep `/tmp/tb-handles/` from
+    /// Called at the top of `tb start` to keep the handles dir from
     /// accumulating orphaned state after tmux server restarts.
     pub fn gc_stale() -> Result<u32> {
         let dir = handles_dir();

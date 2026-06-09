@@ -44,7 +44,10 @@ fn run_sentinel(
     timeout: Duration,
 ) -> Result<(Option<i32>, String)> {
     let wrapped = sentinel::build_sentinel(cmd, syntax, nonce)?;
-    let pipe_file = format!("/tmp/tb-pipe-{nonce}");
+    let pipe_file = std::env::temp_dir()
+        .join(format!("tb-pipe-{nonce}"))
+        .to_string_lossy()
+        .into_owned();
 
     // 0600 so transient pre-redaction output isn't world-readable.
     {
@@ -339,7 +342,10 @@ pub fn start_command(pane: &PaneId, pane_name: Option<&str>, cmd: &str) -> Resul
                 ShellSyntax::Posix
             };
             let nonce = generate_seq_id();
-            let pipe_file = format!("/tmp/tb-pipe-{nonce}");
+            let pipe_file = std::env::temp_dir()
+        .join(format!("tb-pipe-{nonce}"))
+        .to_string_lossy()
+        .into_owned();
             {
                 use std::os::unix::fs::OpenOptionsExt;
                 let _ = std::fs::OpenOptions::new()
