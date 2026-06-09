@@ -37,6 +37,9 @@ pub struct ReadResponse {
 pub struct StatusResponse {
     pub pane: PaneInfo,
     pub screen: String,
+    pub kind: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub ssh_target: Option<String>,
     pub vault_running: bool,
     pub secrets_available: Vec<String>,
 }

@@ -188,6 +188,28 @@ pub fn get_pane_info(codeword: &str) -> Result<PaneInfo> {
     Ok(info)
 }
 
+/// Best-effort parse of `user@host` from a pane title. SSH sessions commonly
+/// set the title to "user@host: cwd" or "user@host". Returns None if no
+/// `user@host` token is present.
+pub fn parse_ssh_target(title: &str) -> Option<String> {
+    let t = title.trim();
+    let at = t.find('@')?;
+    let user_start = t[..at]
+        .rfind(|c: char| !(c.is_alphanumeric() || matches!(c, '.' | '_' | '-')))
+        .map(|i| i + 1)
+        .unwrap_or(0);
+    let user = &t[user_start..at];
+    let after = &t[at + 1..];
+    let host_end = after
+        .find(|c: char| !(c.is_alphanumeric() || matches!(c, '.' | '-')))
+        .unwrap_or(after.len());
+    let host = &after[..host_end];
+    if user.is_empty() || host.is_empty() {
+        return None;
+    }
+    Some(format!("{user}@{host}"))
+}
+
 /// Extract hostname from pane. Uses tmux pane_title or falls back.
 fn extract_hostname(pane: &PaneId) -> Option<String> {
     tmux::tmux_cmd(&["display-message", "-t", pane.as_str(), "-p", "#{pane_title}"])
@@ -209,6 +231,14 @@ fn extract_hostname(pane: &PaneId) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn test_parse_ssh_target() {
+        assert_eq!(parse_ssh_target("deploy@web01: ~/app"), Some("deploy@web01".into()));
+        assert_eq!(parse_ssh_target("root@203.0.113.10"), Some("root@203.0.113.10".into()));
+        assert_eq!(parse_ssh_target("just a title"), None);
+        assert_eq!(parse_ssh_target(""), None);
+    }
 
     #[test]
     fn test_parse_pane_list_basic() {
