@@ -325,6 +325,13 @@ pub fn start_command(pane: &PaneId, pane_name: Option<&str>, cmd: &str) -> Resul
     let server_pid = tmux::server_pid()?;
 
     let (strategy, nonce, pipe_file) = match kind {
+        crate::pane_kind::PaneKind::Shell if is_integrated(pane) => {
+            let nonce = safe_nonce();
+            tmux::set_pane_option(pane, "@tb_pending", &nonce)?;
+            tmux::send_keys(pane, cmd, true)?;
+            tmux::send_enter(pane)?;
+            (CaptureStrategy::Integration, Some(nonce), None)
+        }
         crate::pane_kind::PaneKind::Shell | crate::pane_kind::PaneKind::Ssh => {
             let syntax = if matches!(kind, crate::pane_kind::PaneKind::Shell) && norm_cmd == "fish" {
                 ShellSyntax::Fish
@@ -373,8 +380,8 @@ pub fn start_command(pane: &PaneId, pane_name: Option<&str>, cmd: &str) -> Resul
         last_poll_snapshot: None,
         pane_kind: Some(kind),
         capture_strategy: strategy,
+        wait_channel: nonce.as_ref().map(|n| format!("tb_done_{n}")),
         nonce,
-        wait_channel: None,
         pipe_file,
         exit_code: None,
     };
@@ -403,6 +410,22 @@ pub fn poll_handle(handle: &mut Handle) -> Result<()> {
     let current = strip_ansi(&tmux::capture_pane(&handle.pane_id, 500)?);
 
     match handle.capture_strategy {
+        CaptureStrategy::Integration => {
+            let nonce = handle.nonce.clone().unwrap_or_default();
+            let done_opt = format!("@tb_done_{nonce}");
+            let exit_opt = format!("@tb_exit_{nonce}");
+            if matches!(tmux::get_pane_option(&handle.pane_id, &done_opt), Ok(Some(_))) {
+                handle.exit_code = tmux::get_pane_option(&handle.pane_id, &exit_opt)
+                    .ok().flatten().and_then(|s| s.trim().parse::<i32>().ok());
+                handle.diff = Some(compute_diff(&handle.before_snapshot, &current));
+                handle.status = "completed".to_string();
+                handle.elapsed = Some(handle.compute_elapsed());
+                let _ = tmux::unset_pane_option(&handle.pane_id, &done_opt);
+                let _ = tmux::unset_pane_option(&handle.pane_id, &exit_opt);
+            } else {
+                handle.diff = Some(compute_diff(&handle.before_snapshot, &current));
+            }
+        }
         CaptureStrategy::Sentinel => {
             let nonce = handle.nonce.clone().unwrap_or_default();
             let pipe = handle.pipe_file.clone().unwrap_or_default();
@@ -447,6 +470,20 @@ pub fn await_handle(handle: &mut Handle, timeout: Duration) -> Result<()> {
     }
 
     match handle.capture_strategy {
+        CaptureStrategy::Integration => {
+            let nonce = handle.nonce.clone().unwrap_or_default();
+            match await_integration(&handle.pane_id, &nonce, timeout) {
+                Ok((code, after)) => {
+                    handle.exit_code = code;
+                    handle.diff = Some(compute_diff(&handle.before_snapshot, &after));
+                    handle.status = "completed".to_string();
+                }
+                Err(TcbError::CaptureError(_)) => {
+                    handle.status = "pane_dead".to_string();
+                }
+                Err(e) => return Err(e),
+            }
+        }
         CaptureStrategy::Sentinel => {
             let nonce = handle.nonce.clone().unwrap_or_default();
             let pipe = handle.pipe_file.clone().unwrap_or_default();
@@ -492,6 +529,14 @@ pub fn await_handle(handle: &mut Handle, timeout: Duration) -> Result<()> {
 pub fn cancel_handle(handle: &mut Handle) -> Result<()> {
     if handle.status != "running" {
         return Ok(());
+    }
+
+    if handle.capture_strategy == CaptureStrategy::Integration {
+        if let Some(ref nonce) = handle.nonce {
+            let _ = tmux::unset_pane_option(&handle.pane_id, &format!("@tb_done_{nonce}"));
+            let _ = tmux::unset_pane_option(&handle.pane_id, &format!("@tb_exit_{nonce}"));
+            let _ = tmux::unset_pane_option(&handle.pane_id, "@tb_pending");
+        }
     }
 
     if handle.capture_strategy == CaptureStrategy::Sentinel {
