@@ -35,7 +35,7 @@ Before running a command, tb classifies the target pane and adapts. Detection re
 | Type | Strategy |
 |---|---|
 | `shell` (local) | **integration** (nonce-keyed pane options, §2) if `tb init` active; **sentinel** (§3) otherwise |
-| `ssh` | **sentinel** (§3); invisible OSC-over-ssh transport is deferred (§7) |
+| `ssh` | **sentinel** (§3, POSIX wrapper — fish remotes unsupported); invisible OSC-over-ssh transport is deferred (§7) |
 | `repl`, `tui`, `unknown` | **none** — `exit_code: null`, existing diff-based capture (send, stabilize, diff), stabilization = completion |
 
 tb does **not** refuse any pane. Non-shell/unknown panes degrade to diff capture with `exit_code: null` — there is no shell exit code to wait for and no sentinel/hook that would land, so the honest result is the diff plus a null exit code. `unknown` is surfaced as such in `tb status` (§6) so the agent knows the classification was inconclusive.
@@ -63,26 +63,29 @@ Current handles persist only `before_snapshot`, `diff`, and stabilization bookke
 - `pane_kind` (shell/ssh/repl/tui/unknown)
 - `capture_strategy` (`integration` | `sentinel` | `diff`)
 - `nonce` (for integration and sentinel strategies)
-- `wait_channel` (derived: `tb_done_<pane>_<nonce>`)
+- `wait_channel` (integration: derived `tb_done_<pane>_<nonce>`)
+- `pipe_file` (sentinel: path of the pipe-pane temp file, §3)
 - `exit_code` (`Option<i32>`, populated on completion)
 
-`poll`/`await`/`cancel` branch on `capture_strategy`: integration → read `@tb_done_<nonce>`/`@tb_exit_<nonce>`; sentinel → scan capture for the nonce'd line; diff → stabilization (unchanged behaviour, `exit_code` stays null).
+`poll`/`await`/`cancel` branch on `capture_strategy`: integration → read `@tb_done_<nonce>`/`@tb_exit_<nonce>`; sentinel → grep the persisted `pipe_file` for the nonce'd line (durable across scroll/clear); diff → stabilization (unchanged behaviour, `exit_code` stays null).
 
 ### 3. Sentinel — break-glass exit code
 
-Used for shell panes with no integration, and for ssh shells (until §7). The wrapper must preserve the command's exit code robustly, so it groups the command and captures `$?` immediately:
+Used for shell panes with no integration, and for ssh shells (until §7). The wrapper groups the command and captures the status immediately so the exit code survives:
 
-- **bash/zsh/sh:** `{ <cmd> ; } ; __tb_rc=$? ; printf '\nTB_EXIT:%d:<nonce>\n' "$__tb_rc"`
-- **fish:** `begin; <cmd>; end; set __tb_rc $status; printf '\nTB_EXIT:%d:<nonce>\n' $__tb_rc`
+- **Local shell** — wrapper chosen from the known local `pane_current_command`:
+  - bash/zsh/sh/dash/ksh: `{ <cmd> ; } ; __tb_rc=$? ; printf '\nTB_EXIT:%d:<nonce>\n' "$__tb_rc"`
+  - fish: `begin; <cmd>; end; set __tb_rc $status; printf '\nTB_EXIT:%d:<nonce>\n' $__tb_rc`
+- **SSH** — the remote shell is unknowable (`pane_current_command=ssh` reveals only the local ssh client), so the sentinel uses the **POSIX wrapper only**, covering bash/zsh/sh/dash/ksh remotes. **fish remotes are unsupported by `tb run` over ssh**: the POSIX `"$?"` syntax produces no valid `TB_EXIT` line, so tb returns a clean sentinel-timeout (never a wrong exit code). Documented limitation — use `send`/`read` there, or wait for remote-shell detection (future).
 
-The wrapper text is printable ASCII (arrives intact in all shells per the probe data); the `TB_EXIT` line is normal printf output captured from the pane. tb polls `capture-pane` for a line matching `^TB_EXIT:(\d+):<nonce>$` → done; parse `exit_code`; strip the sentinel line and the echoed command from the returned `diff`.
+**Durable completion detection (pipe-pane, not capture scan):** scanning `capture-pane` for the sentinel is not durable — a long command, a `clear`, or scrollback past 500 lines can lose the line before `poll`/`await` reads it (acute for `tb start`). Instead tb attaches `pipe-pane` to a temp file (0600, deleted on completion) for the command's duration and greps the accumulating file for `^TB_EXIT:(\d+):<nonce>$`. `pipe-pane` is a local tmux operation tb can run on any pane it controls (local or ssh), has no visible side effects (probe axiom 4.4), and the file survives scroll/clear. Output/`diff` still comes from the `capture-pane` before/after — the pipe file is only the completion+exit detector. On match: parse `exit_code`, stop pipe-pane, delete the file, strip the sentinel + echoed command from the `diff`.
 
-**Supported command forms:** single-line, foreground commands. **Known limitations, documented and where cheap, detected-and-refused:**
+**Supported command forms:** single-line, foreground commands. Detected-and-refused / documented limitations:
 
 - Trailing `&` (backgrounds the command → printf runs immediately with the wrong rc): **refuse** with a clear error.
 - `exec …` (replaces the shell → sentinel never prints): **refuse**.
-- Embedded real newlines / heredocs (each newline executes early per probe axiom 1.4): tb sends a single line; multiline input is **not supported** by `run`/sentinel — use `send` for interactive multi-line entry.
-- `set -e` active in the pane's shell can abort before the sentinel prints: documented limitation of the sentinel path (the integration path is immune, since `precmd` fires regardless). 
+- Embedded real newlines / heredocs (each newline executes early per probe axiom 1.4): single line only — use `send` for interactive multi-line entry.
+- `set -e` active in the pane's shell can abort before the sentinel prints: documented limitation of the sentinel path (the integration path is immune, since `precmd` fires regardless).
 
 The sentinel is visible (one line, briefly) and lands in shell history — this is why integration is preferred where available.
 
@@ -98,13 +101,16 @@ All variants: capture the exit status on the very first line of the completion h
 
 ### 5. Lean command output
 
-`tb run`, `tb start`, `tb poll` (and `await`/`cancel`, which share the shape):
+Common rules: **drop `before`/`after` from default responses** (the scrollback dumps that confuse the agent); **keep `redacted`** (`output.rs:102` — redaction stays visible by default) and **`status`** (`completed`/`running`/`cancelled`/`pane_dead`, asserted by `test_run.rs:14`); expose **no internal mechanism fields** (nonce, `capture_strategy`, `wait_channel`, `pipe_file`, `@tb_*`); a global **`--verbose`** restores `before`/`after` + mechanism detail for human debugging.
 
-- **Add `exit_code`** (`null` when unknown — non-shell/unknown panes, or pane died).
-- **Drop `before` and `after` from the default response** — the scrollback dumps that confuse the agent.
-- **Keep `status`** (`completed`/`running`/`cancelled`/`pane_dead` — semantic, and asserted by existing tests e.g. `test_run.rs:14`) and **keep `redacted`** (the count from `output.rs:102` — redaction must keep working and stay visible by default).
-- Default response = `status`, `command`, `pane`, `diff`, `exit_code`, `redacted`, `elapsed` (+ `pane_current_command` for poll). **No internal mechanism fields** (nonce, `capture_strategy`, wait channel, `@tb_*` options) are exposed to the agent.
-- **`--verbose` flag** (global) restores `before`/`after` and the mechanism detail (`capture_strategy`, transport) for *human* debugging.
+Response shape is **per command**, not one shared list — a fresh `start` has no diff/elapsed yet:
+
+- **`tb start`** → `handle`, `status: "running"`, `pane`, `command`. No `diff`, `exit_code`, or `elapsed` yet.
+- **`tb run` / `tb await` / completed `tb poll`** → `status`, `command`, `pane`, `diff`, `exit_code` (`null` if unknown), `redacted`, `elapsed`.
+- **in-progress `tb poll`** → `handle`, `status: "running"`, `pane_current_command`, partial `diff`, `exit_code: null`, `redacted`; no `elapsed` until done.
+- **`tb cancel`** → `handle`, `status: "cancelled"`, `pane`, partial `diff`, `exit_code` (`null` if never signalled), `elapsed`.
+
+`exit_code` is `null` for non-shell/unknown panes and when the pane died before completion.
 
 ### 6. `tb status` — pane ground truth
 
@@ -151,3 +157,6 @@ New PreToolUse hook in `plugin/hooks/`. Denies a Bash command whose leading toke
 11. Raw `tmux send-keys …` from a Bash tool call is denied; `tb …` is unaffected.
 12. SKILL.md contains no `run_in_background`/`--timeout` waiting guidance and documents every command + `tb init`.
 13. **Redaction:** a vault-stored secret in command output is still redacted and counted in `redacted` under the new lean response.
+14. **SSH fish limitation:** `tb run` to an ssh pane whose remote shell is fish yields a clean sentinel-timeout (no `TB_EXIT` line, no false exit code), and the limitation is documented in SKILL.md.
+15. **Async sentinel durability:** `tb start <un-integrated shell> "<command with long output>"` then `clear` in the pane then `tb await` → still returns the correct `exit_code` (pipe-pane file survives the clear, capture scan would not).
+16. **Start response shape:** `tb start` returns `handle` + `status: "running"` + `pane` + `command` with no `diff`/`elapsed`; the matching `poll`/`await` carries `diff`/`exit_code`/`elapsed`.
