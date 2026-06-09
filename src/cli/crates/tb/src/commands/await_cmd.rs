@@ -4,7 +4,7 @@ use tb_core::handle::Handle;
 use tb_core::output::{print_json, RunResponse};
 use tb_core::pane;
 
-pub fn run(handle_id: &str, timeout: u64, plain: bool) {
+pub fn run(handle_id: &str, timeout: u64, plain: bool, verbose: bool) {
     let mut handle = match Handle::load(handle_id) {
         Ok(h) => h,
         Err(e) => tb_core::output::print_error(&e.to_string()),
@@ -20,6 +20,7 @@ pub fn run(handle_id: &str, timeout: u64, plain: bool) {
     if plain {
         print!("{diff}");
     } else {
+        let ec = handle.exit_code;
         let pane_info = handle.pane_name.as_deref()
             .and_then(|name| pane::get_pane_info(name).ok())
             .unwrap_or_else(|| tb_core::output::PaneInfo {
@@ -36,9 +37,12 @@ pub fn run(handle_id: &str, timeout: u64, plain: bool) {
             status: handle.status,
             command: handle.command,
             pane: pane_info,
-            before: handle.before_snapshot,
-            after: String::new(),
+            before: if verbose { Some(handle.before_snapshot) } else { None },
+            // after-snapshot isn't persisted in the Handle, so it's unavailable
+            // on async paths even under --verbose.
+            after: None,
             diff,
+            exit_code: ec,
             redacted: redacted_count,
             elapsed: handle.elapsed.unwrap_or_default(),
         });

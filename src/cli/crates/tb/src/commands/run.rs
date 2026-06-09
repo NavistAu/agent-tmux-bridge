@@ -3,7 +3,7 @@ use tb_core::capture;
 use tb_core::output::{print_json, RunResponse};
 use tb_core::pane;
 
-pub fn run(target: &str, command: &str, timeout: u64, force: bool, plain: bool) {
+pub fn run(target: &str, command: &str, timeout: u64, force: bool, plain: bool, verbose: bool) {
     let (pane_id, info) = match pane::resolve_target(target, force) {
         Ok(r) => r,
         Err(e) => tb_core::output::print_error(&e.to_string()),
@@ -25,9 +25,10 @@ pub fn run(target: &str, command: &str, timeout: u64, force: bool, plain: bool) 
             status: "completed".to_string(),
             command: result.command,
             pane: info,
-            before: result.before,
-            after: result.after,
+            before: if verbose { Some(result.before) } else { None },
+            after: if verbose { Some(result.after) } else { None },
             diff,
+            exit_code: result.exit_code,
             redacted: redacted_count,
             elapsed,
         });

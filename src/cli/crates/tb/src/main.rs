@@ -15,6 +15,10 @@ struct Cli {
     /// Operate on unregistered panes (use raw pane ID)
     #[arg(long, global = true)]
     force: bool,
+
+    /// Include full before/after pane capture + mechanism detail (debugging)
+    #[arg(long, global = true)]
+    verbose: bool,
 }
 
 #[derive(clap::Subcommand)]
@@ -237,9 +241,9 @@ fn main() {
         Commands::Start { target, command } => {
             commands::start::run(&target, &command, cli.force, cli.plain)
         }
-        Commands::Poll { handle } => commands::poll::run(&handle, cli.plain),
-        Commands::Await { handle, timeout } => commands::await_cmd::run(&handle, timeout, cli.plain),
-        Commands::Cancel { handle } => commands::cancel::run(&handle, cli.plain),
+        Commands::Poll { handle } => commands::poll::run(&handle, cli.plain, cli.verbose),
+        Commands::Await { handle, timeout } => commands::await_cmd::run(&handle, timeout, cli.plain, cli.verbose),
+        Commands::Cancel { handle } => commands::cancel::run(&handle, cli.plain, cli.verbose),
         Commands::Vault { action } => match action {
             VaultAction::Store { name, pane, ttl } => {
                 commands::vault::run_store(&name, &pane, ttl.as_deref(), cli.plain)
@@ -275,6 +279,6 @@ fn main() {
             target,
             command,
             timeout,
-        } => commands::run::run(&target, &command, timeout, cli.force, cli.plain),
+        } => commands::run::run(&target, &command, timeout, cli.force, cli.plain, cli.verbose),
     }
 }

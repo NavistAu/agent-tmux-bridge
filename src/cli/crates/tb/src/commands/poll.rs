@@ -2,7 +2,7 @@ use tb_core::capture;
 use tb_core::handle::Handle;
 use tb_core::output::{print_json, PollResponse};
 
-pub fn run(handle_id: &str, plain: bool) {
+pub fn run(handle_id: &str, plain: bool, _verbose: bool) {
     let mut handle = match Handle::load(handle_id) {
         Ok(h) => h,
         Err(e) => tb_core::output::print_error(&e.to_string()),
@@ -32,6 +32,8 @@ pub fn run(handle_id: &str, plain: bool) {
     let pane_current_command = capture::get_pane_command(&handle.pane_id)
         .unwrap_or_default();
 
+    let ec = handle.exit_code;
+
     let (diff, redacted_count) = match handle.diff.take() {
         Some(raw) => {
             let (redacted, count) = capture::redact_output(&raw);
@@ -51,6 +53,7 @@ pub fn run(handle_id: &str, plain: bool) {
             status: handle.status,
             stabilized,
             diff,
+            exit_code: ec,
             pane_current_command,
             redacted: redacted_count,
             elapsed: handle.elapsed,
