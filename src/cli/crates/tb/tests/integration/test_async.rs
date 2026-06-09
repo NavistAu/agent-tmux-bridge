@@ -80,6 +80,25 @@ fn test_cancel_running_command() {
 }
 
 #[test]
+fn test_async_reports_exit_code() {
+    // Verify that await on a failed command surfaces exit_code in the response.
+    // Handle is threaded via TestStep::Shell so $HANDLE persists across steps.
+    let results = docker_test(&[
+        TestStep::Tcb(&["mark", "async-rc", "--pane", "$PANE1"]),
+        TestStep::Shell("HANDLE=$(/usr/local/bin/tb start async-rc 'false' | jq -r .handle)"),
+        TestStep::Tcb(&["await", "$HANDLE", "--timeout", "30"]),
+    ]);
+
+    results[0].assert_success();
+    results[1].assert_success();
+
+    let json = results[1].json();
+    assert_eq!(json["status"], "completed");
+    assert!(json.get("exit_code").is_some(), "await result should include exit_code");
+    assert_ne!(json["exit_code"], 0, "`false` exits non-zero");
+}
+
+#[test]
 fn test_cancel_nonexistent_handle() {
     let results = docker_tb_test(&[
         &["cancel", "nonexistent-handle-99999"],
@@ -111,10 +130,10 @@ fn test_run_still_works_after_refactor() {
         "diff should contain compat_check, got: {diff}"
     );
     assert!(json.get("diff").is_some(), "should have diff field");
-    assert!(json.get("before").is_some(), "should have before field");
-    assert!(json.get("after").is_some(), "should have after field");
+    assert!(json.get("before").is_none(), "before omitted by default");
+    assert!(json.get("after").is_none(), "after omitted by default");
     assert!(json.get("elapsed").is_some(), "should have elapsed field");
-    assert!(json.get("exit_code").is_none(), "should NOT have exit_code field");
+    assert_eq!(json["exit_code"], 0, "echo succeeds -> exit_code 0");
     assert!(json.get("mode").is_none(), "should NOT have mode field");
     assert!(json.get("output").is_none(), "should NOT have output field");
 }
