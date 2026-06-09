@@ -22,6 +22,7 @@ if [ -n "$TMUX_PANE" ] && [ -z "$_tb_loaded" ]; then
       tmux wait-for -S "tb_done_${_tb_nonce}" 2>/dev/null
       _tb_nonce=""
     fi
+    return $ec   # restore $? so the user's later PROMPT_COMMAND sees the real status
   }
   trap '_tb_preexec' DEBUG
   case "$PROMPT_COMMAND" in
