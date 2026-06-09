@@ -35,6 +35,9 @@ pub enum TcbError {
     #[error("tmux is not running")]
     TmuxNotRunning,
 
+    #[error("unsupported command form: {0}")]
+    UnsupportedCommand(String),
+
     #[error(transparent)]
     Io(#[from] std::io::Error),
 }
