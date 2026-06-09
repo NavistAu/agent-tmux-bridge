@@ -4,6 +4,19 @@ use crate::tmux;
 use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
 
+/// How an async handle detects completion and exit code.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "lowercase")]
+pub enum CaptureStrategy {
+    /// Shell integration: nonce-keyed pane options (Plan 2).
+    Integration,
+    /// Break-glass sentinel via pipe-pane temp file.
+    Sentinel,
+    /// No exit code; stabilization diff (non-shell panes).
+    #[default]
+    Diff,
+}
+
 /// Directory for handle file storage.
 fn handles_dir() -> PathBuf {
     PathBuf::from("/tmp/tb-handles")
@@ -30,12 +43,33 @@ pub struct Handle {
     /// Pane content captured before command was sent
     pub before_snapshot: String,
     // --- Result fields (populated on completion) ---
+    #[serde(default)]
     pub diff: Option<String>,
+    #[serde(default)]
     pub elapsed: Option<String>,
     /// Last pane content seen during poll (for stabilization detection).
     /// Not included in output responses — internal bookkeeping only.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub last_poll_snapshot: Option<String>,
+    /// Detected pane type at command start (drives the capture strategy).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pane_kind: Option<crate::pane_kind::PaneKind>,
+    /// How completion + exit code are detected. Always serialized (meaningful
+    /// when inspecting a handle); defaults to `Diff` for pre-Phase-6 handles.
+    #[serde(default)]
+    pub capture_strategy: CaptureStrategy,
+    /// Correlation nonce for sentinel/integration strategies.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub nonce: Option<String>,
+    /// wait-for channel name (integration strategy, Plan 2).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub wait_channel: Option<String>,
+    /// pipe-pane temp file path (sentinel strategy).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pipe_file: Option<String>,
+    /// Exit code, populated on completion (None = unknown).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub exit_code: Option<i32>,
 }
 
 impl Handle {
@@ -187,6 +221,12 @@ mod tests {
             diff: None,
             elapsed: None,
             last_poll_snapshot: None,
+            pane_kind: None,
+            capture_strategy: CaptureStrategy::Diff,
+            nonce: None,
+            wait_channel: None,
+            pipe_file: None,
+            exit_code: None,
         }
     }
 
@@ -231,13 +271,37 @@ mod tests {
 
     #[test]
     fn test_handle_serialization_roundtrip() {
-        let handle = test_handle();
+        let mut handle = test_handle();
+        // Non-default Phase 6 state must survive a round-trip.
+        handle.capture_strategy = CaptureStrategy::Sentinel;
+        handle.nonce = Some("abc_123".to_string());
+        handle.pipe_file = Some("/tmp/tb-pipe-abc_123".to_string());
+        handle.exit_code = Some(1);
         let json = serde_json::to_string(&handle).unwrap();
         let back: Handle = serde_json::from_str(&json).unwrap();
         assert_eq!(back.id, handle.id);
         assert_eq!(back.pane_name, handle.pane_name);
         assert_eq!(back.pane_id, handle.pane_id);
         assert_eq!(back.server_pid, handle.server_pid);
+        assert_eq!(back.capture_strategy, CaptureStrategy::Sentinel);
+        assert_eq!(back.nonce.as_deref(), Some("abc_123"));
+        assert_eq!(back.pipe_file.as_deref(), Some("/tmp/tb-pipe-abc_123"));
+        assert_eq!(back.exit_code, Some(1));
+    }
+
+    #[test]
+    fn test_handle_loads_old_json_without_new_fields() {
+        // Old handle JSON (pre-Phase-6) must still deserialize, with new
+        // fields defaulting to None/Diff.
+        let old = r#"{
+            "id":"h1","pane_id":"%0","server_pid":"1","pane_name":null,
+            "command":"echo hi","status":"running","started_at":"1.0",
+            "before_snapshot":"","diff":null,"elapsed":null
+        }"#;
+        let h: Handle = serde_json::from_str(old).unwrap();
+        assert_eq!(h.capture_strategy, CaptureStrategy::Diff);
+        assert_eq!(h.exit_code, None);
+        assert_eq!(h.nonce, None);
     }
 
     #[test]

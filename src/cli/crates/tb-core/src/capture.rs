@@ -167,6 +167,12 @@ pub fn start_command(pane: &PaneId, pane_name: Option<&str>, cmd: &str) -> Resul
         diff: None,
         elapsed: None,
         last_poll_snapshot: None,
+        pane_kind: None,
+        capture_strategy: crate::handle::CaptureStrategy::Diff,
+        nonce: None,
+        wait_channel: None,
+        pipe_file: None,
+        exit_code: None,
     };
     handle.save()?;
     Ok(handle)
