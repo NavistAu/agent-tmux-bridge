@@ -96,9 +96,12 @@ pub struct RunResponse {
     pub status: String,
     pub command: String,
     pub pane: PaneInfo,
-    pub before: String,
-    pub after: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub before: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub after: Option<String>,
     pub diff: String,
+    pub exit_code: Option<i32>,
     pub redacted: u32,
     pub elapsed: String,
 }
@@ -119,6 +122,7 @@ pub struct PollResponse {
     pub status: String,
     pub stabilized: bool,
     pub diff: Option<String>,
+    pub exit_code: Option<i32>,
     pub pane_current_command: String,
     pub redacted: u32,
     pub elapsed: Option<String>,
@@ -130,6 +134,7 @@ pub struct CancelResponse {
     pub handle: String,
     pub status: String,
     pub diff: Option<String>,
+    pub exit_code: Option<i32>,
     pub elapsed: Option<String>,
 }
 
