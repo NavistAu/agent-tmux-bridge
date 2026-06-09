@@ -78,8 +78,13 @@ pub struct SecretInfo {
 // VaultClient
 // ---------------------------------------------------------------------------
 
+/// Path for the vault Unix socket. Uses the system temp dir (honoring
+/// `$TMPDIR`); must match the daemon's `socket_path` in `tb-vault`.
 fn socket_path() -> String {
-    format!("/tmp/tb-vault-{}.sock", getuid())
+    std::env::temp_dir()
+        .join(format!("tb-vault-{}.sock", getuid()))
+        .to_string_lossy()
+        .into_owned()
 }
 
 pub struct VaultClient {

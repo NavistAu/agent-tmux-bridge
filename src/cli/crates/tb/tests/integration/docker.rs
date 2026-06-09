@@ -178,7 +178,7 @@ printf '{{"cmd_index":{cmd_index},"stdout":%s,"stderr":%s,"exit_code":%d,"elapse
 VAULT_PID=$!
 # Wait for socket to appear
 for i in $(seq 1 30); do
-    VAULT_SOCK="/tmp/tb-vault-$(id -u).sock"
+    VAULT_SOCK="${TMPDIR:-/tmp}/tb-vault-$(id -u).sock"
     [ -S "$VAULT_SOCK" ] && break
     sleep 0.1
 done

@@ -17,10 +17,12 @@ use tokio::sync::{Mutex, Notify};
 // Helper functions
 // ---------------------------------------------------------------------------
 
-/// Returns the path for the vault Unix socket.
+/// Returns the path for the vault Unix socket. Uses the system temp dir
+/// (honoring `$TMPDIR`); must match the client's `socket_path` in
+/// `tb-core::vault`. The uid keeps it per-user when the temp dir is shared.
 fn socket_path() -> PathBuf {
     let uid = getuid();
-    PathBuf::from(format!("/tmp/tb-vault-{}.sock", uid))
+    std::env::temp_dir().join(format!("tb-vault-{}.sock", uid))
 }
 
 /// Query tmux for codewords assigned to live panes.
@@ -179,7 +181,10 @@ async fn handle_request(
                 .unwrap()
                 .as_nanos() as u64
                 ^ std::process::id() as u64;
-            let capture_file = format!("/tmp/tb-capture-{:x}", random_suffix);
+            let capture_file = std::env::temp_dir()
+                .join(format!("tb-capture-{:x}", random_suffix))
+                .to_string_lossy()
+                .into_owned();
             let shell_cmd = format!(
                 "stty -echo; read -r __tb_val; stty echo; printf '%s' \"$__tb_val\" > {}; unset __tb_val\n",
                 shell_escape(&capture_file)

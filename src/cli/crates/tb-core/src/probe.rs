@@ -6,7 +6,11 @@ use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::time::Duration;
 
-const SIGNATURE_PATH: &str = "/tmp/tb-signatures.json";
+/// Path for the persisted mode signatures. Uses the system temp dir
+/// (honoring `$TMPDIR`) rather than a hardcoded `/tmp`.
+fn signature_path() -> std::path::PathBuf {
+    std::env::temp_dir().join("tb-signatures.json")
+}
 
 /// Stored signature for a process's mode indicators.
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -26,7 +30,7 @@ pub struct SignatureStore {
 
 impl SignatureStore {
     pub fn load() -> Self {
-        match std::fs::read_to_string(SIGNATURE_PATH) {
+        match std::fs::read_to_string(signature_path()) {
             Ok(data) => serde_json::from_str(&data).unwrap_or_default(),
             Err(_) => Self::default(),
         }
@@ -35,7 +39,7 @@ impl SignatureStore {
     pub fn save(&self) -> Result<()> {
         let data = serde_json::to_string_pretty(self)
             .map_err(|e| crate::error::TcbError::CaptureError(e.to_string()))?;
-        std::fs::write(SIGNATURE_PATH, data)
+        std::fs::write(signature_path(), data)
             .map_err(crate::error::TcbError::Io)?;
         Ok(())
     }
