@@ -163,6 +163,13 @@ enum Commands {
         #[arg(long, default_value = "30")]
         timeout: u64,
     },
+
+    /// Print shell integration to source (enables invisible exit-code capture)
+    Init {
+        #[arg(long)] zsh: bool,
+        #[arg(long)] bash: bool,
+        #[arg(long)] fish: bool,
+    },
 }
 
 #[derive(clap::Subcommand)]
@@ -280,5 +287,10 @@ fn main() {
             command,
             timeout,
         } => commands::run::run(&target, &command, timeout, cli.force, cli.plain, cli.verbose),
+        Commands::Init { zsh, bash, fish } => {
+            let shell = if zsh { Some("zsh") } else if bash { Some("bash") }
+                        else if fish { Some("fish") } else { None };
+            commands::init::run(shell);
+        }
     }
 }
