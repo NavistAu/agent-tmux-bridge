@@ -1,6 +1,7 @@
 use tb_core::capture;
 use tb_core::handle::Handle;
 use tb_core::output::{print_json, CancelResponse};
+use tb_core::pane;
 
 pub fn run(handle_id: &str, plain: bool, _verbose: bool) {
     let mut handle = match Handle::load(handle_id) {
@@ -20,9 +21,24 @@ pub fn run(handle_id: &str, plain: bool, _verbose: bool) {
             print!("{d}");
         }
     } else {
+        // Resolve the affected pane for the response (same fallback as await).
+        let pane_info = handle
+            .pane_name
+            .as_deref()
+            .and_then(|name| pane::get_pane_info(name).ok())
+            .unwrap_or_else(|| tb_core::output::PaneInfo {
+                name: handle.pane_name.clone(),
+                id: handle.pane_id.to_string(),
+                stable_id: handle.pane_id.clone(),
+                host: "unknown".to_string(),
+                cwd: String::new(),
+                cmd: String::new(),
+                locked: None,
+            });
         print_json(&CancelResponse {
             handle: handle.id,
             status: handle.status,
+            pane: pane_info,
             diff: handle.diff,
             exit_code: ec,
             elapsed: handle.elapsed,

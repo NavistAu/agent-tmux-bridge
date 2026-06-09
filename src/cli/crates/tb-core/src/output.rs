@@ -136,6 +136,7 @@ pub struct PollResponse {
 pub struct CancelResponse {
     pub handle: String,
     pub status: String,
+    pub pane: PaneInfo,
     pub diff: Option<String>,
     pub exit_code: Option<i32>,
     pub elapsed: Option<String>,

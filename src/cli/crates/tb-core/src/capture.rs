@@ -380,7 +380,6 @@ pub fn start_command(pane: &PaneId, pane_name: Option<&str>, cmd: &str) -> Resul
         last_poll_snapshot: None,
         pane_kind: Some(kind),
         capture_strategy: strategy,
-        wait_channel: nonce.as_ref().map(|n| format!("tb_done_{n}")),
         nonce,
         pipe_file,
         exit_code: None,

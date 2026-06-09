@@ -58,12 +58,10 @@ pub struct Handle {
     /// when inspecting a handle); defaults to `Diff` for pre-Phase-6 handles.
     #[serde(default)]
     pub capture_strategy: CaptureStrategy,
-    /// Correlation nonce for sentinel/integration strategies.
+    /// Correlation nonce for sentinel/integration strategies. The integration
+    /// wait-for channel is derived from it as `tb_done_<nonce>`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub nonce: Option<String>,
-    /// wait-for channel name (integration strategy, Plan 2).
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub wait_channel: Option<String>,
     /// pipe-pane temp file path (sentinel strategy).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub pipe_file: Option<String>,
@@ -224,7 +222,6 @@ mod tests {
             pane_kind: None,
             capture_strategy: CaptureStrategy::Diff,
             nonce: None,
-            wait_channel: None,
             pipe_file: None,
             exit_code: None,
         }
