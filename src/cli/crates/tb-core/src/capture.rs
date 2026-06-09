@@ -1,8 +1,10 @@
 use crate::error::{Result, TcbError};
 use crate::handle::Handle;
 use crate::pane_id::PaneId;
+use crate::sentinel::{self, ShellSyntax};
 use crate::tmux;
 use similar::TextDiff;
+use std::path::Path;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 /// Compute a unified diff between before and after pane content.
@@ -16,31 +18,122 @@ pub fn compute_diff(before: &str, after: &str) -> String {
 }
 
 /// Result of running a command in a pane.
+///
+/// Invariant: `diff` is the cleaned output presented to the caller (sentinel
+/// noise stripped). `before`/`after` are the raw pane captures — `after` may
+/// still contain the sentinel line, so callers should prefer `diff`.
 pub struct RunResult {
     pub command: String,
     pub before: String,
     pub after: String,
     pub diff: String,
     pub pane_current_command: String,
+    pub exit_code: Option<i32>,
+}
+
+/// Run a command in a shell pane via the durable sentinel: pipe-pane the pane
+/// to a temp file, send the wrapped command, poll the file for the nonce'd
+/// exit line. Returns (exit_code, after_capture). Output/diff is computed by
+/// the caller from a `capture-pane` before/after; the pipe file is only the
+/// completion + exit detector (survives clear/scroll).
+fn run_sentinel(
+    pane: &PaneId,
+    cmd: &str,
+    syntax: ShellSyntax,
+    nonce: &str,
+    timeout: Duration,
+) -> Result<(Option<i32>, String)> {
+    let wrapped = sentinel::build_sentinel(cmd, syntax, nonce)?;
+    let pipe_file = format!("/tmp/tb-pipe-{nonce}");
+
+    // 0600 so transient pre-redaction output isn't world-readable.
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        let _ = std::fs::OpenOptions::new()
+            .create(true)
+            .truncate(true)
+            .write(true)
+            .mode(0o600)
+            .open(&pipe_file);
+    }
+
+    // If the pipe never starts, remove the file we just created (the teardown
+    // below only runs after the closure, which we don't reach on this error).
+    tmux::pipe_pane_start(pane, &pipe_file).map_err(|e| {
+        let _ = std::fs::remove_file(Path::new(&pipe_file));
+        e
+    })?;
+
+    let result = (|| {
+        tmux::send_keys(pane, &wrapped, true)?;
+        tmux::send_enter(pane)?;
+
+        let start = Instant::now();
+        loop {
+            if start.elapsed() > timeout {
+                return Err(TcbError::Timeout(timeout.as_secs()));
+            }
+            if !tmux::pane_exists(pane)? {
+                return Err(TcbError::CaptureError("pane died during command".into()));
+            }
+            let content = std::fs::read_to_string(&pipe_file).unwrap_or_default();
+            if let Some(code) = sentinel::find_exit(&content, nonce) {
+                let after = strip_ansi(&tmux::capture_pane(pane, 500)?);
+                return Ok((Some(code), after));
+            }
+            std::thread::sleep(Duration::from_millis(50));
+        }
+    })();
+
+    // Always tear down the pipe + temp file.
+    let _ = tmux::pipe_pane_stop(pane);
+    let _ = std::fs::remove_file(Path::new(&pipe_file));
+    result
 }
 
 /// Run a command synchronously: capture, send, stabilize, capture, diff.
 pub fn run_command(pane: &PaneId, cmd: &str, timeout: Duration) -> Result<RunResult> {
     let before = strip_ansi(&tmux::capture_pane(pane, 500)?);
+    let (kind, norm_cmd) = crate::pane_kind::detect_full(pane)?;
 
-    tmux::send_keys(pane, cmd, true)?;
-    tmux::send_enter(pane)?;
+    let (after, exit_code) = match kind {
+        crate::pane_kind::PaneKind::Shell | crate::pane_kind::PaneKind::Ssh => {
+            // ssh: remote shell unknown -> POSIX. local: fish gets fish syntax.
+            let syntax = if matches!(kind, crate::pane_kind::PaneKind::Shell) && norm_cmd == "fish" {
+                ShellSyntax::Fish
+            } else {
+                ShellSyntax::Posix
+            };
+            let nonce = generate_seq_id();
+            let (code, after_raw) = run_sentinel(pane, cmd, syntax, &nonce, timeout)?;
+            let diff_raw = compute_diff(&before, &after_raw);
+            let after_clean = sentinel::strip_sentinel(&diff_raw, &nonce);
+            return Ok(RunResult {
+                command: cmd.to_string(),
+                before,
+                after: after_raw,
+                diff: after_clean,
+                pane_current_command: get_pane_command(pane)?,
+                exit_code: code,
+            });
+        }
+        _ => {
+            // repl / tui / unknown: send verbatim, stabilize, no exit code.
+            tmux::send_keys(pane, cmd, true)?;
+            tmux::send_enter(pane)?;
+            let after = wait_for_stabilization(pane, timeout)?;
+            (after, None)
+        }
+    };
 
-    let after = wait_for_stabilization(pane, timeout)?;
     let diff = compute_diff(&before, &after);
-    let pane_cmd = get_pane_command(pane)?;
-
     Ok(RunResult {
         command: cmd.to_string(),
         before,
         after,
         diff,
-        pane_current_command: pane_cmd,
+        pane_current_command: get_pane_command(pane)?,
+        exit_code,
     })
 }
 
