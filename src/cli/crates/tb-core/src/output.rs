@@ -61,6 +61,10 @@ pub struct FindMatch {
 pub struct SendResponse {
     pub status: String,
     pub pane: PaneInfo,
+    /// Pane content captured immediately before the text was sent, so the
+    /// caller can detect an unexpected pane state (e.g. a dialog) without a
+    /// separate `tb read`. ANSI-stripped, visible-screen snapshot.
+    pub before: String,
 }
 
 /// Response from `tb signal`.

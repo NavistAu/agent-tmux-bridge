@@ -13,6 +13,8 @@ fn test_send_text_appears_in_pane() {
     results[1].assert_success();
     let json = results[1].json();
     assert_eq!(json["status"], "sent");
+    assert!(json.get("before").is_some(), "send returns a before snapshot");
+    assert!(json["before"].is_string(), "before is a string");
 
     results[2].assert_success();
     let json = results[2].json();

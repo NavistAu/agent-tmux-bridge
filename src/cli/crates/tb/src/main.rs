@@ -237,7 +237,7 @@ fn main() {
             target,
             text,
             no_enter,
-        } => commands::send::run(&target, &text, no_enter, cli.force, cli.plain),
+        } => commands::send::run(&target, &text, no_enter, cli.force, cli.plain, false),
         Commands::Signal { target, key } => {
             commands::signal::run(&target, &key, cli.force, cli.plain)
         }
