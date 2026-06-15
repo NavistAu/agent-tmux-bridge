@@ -12,3 +12,6 @@ regex = "1"
 toml = "0.8"
 aho-corasick = "1"
 similar = "2"
+
+[dev-dependencies]
+filetime = "0.2"
