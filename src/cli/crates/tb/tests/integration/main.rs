@@ -13,3 +13,4 @@ mod test_tmux_assumptions;
 mod test_probe;
 mod test_stable_id;
 mod test_integration;
+mod test_report;
