@@ -1,6 +1,9 @@
 use serde_json::Value;
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
+
+static REPORT_SEQ: AtomicU64 = AtomicU64::new(0);
 
 /// Reports older than this are swept on each write.
 const REPORT_TTL_SECS: u64 = 3600;
@@ -25,7 +28,8 @@ pub fn write_report(value: &Value) -> Option<String> {
     }
     gc_reports();
     let nanos = SystemTime::now().duration_since(UNIX_EPOCH).ok()?.as_nanos();
-    let path = dir.join(format!("tb-{:x}-{:x}.json", nanos, std::process::id()));
+    let seq = REPORT_SEQ.fetch_add(1, Ordering::Relaxed);
+    let path = dir.join(format!("tb-{:x}-{:x}-{:x}.json", nanos, std::process::id(), seq));
     let json = serde_json::to_string_pretty(value).ok()?;
     #[cfg(unix)]
     {
