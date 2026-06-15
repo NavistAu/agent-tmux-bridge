@@ -1,0 +1,36 @@
+{
+  "_doc": "Shapes you get from tb. Read this so you never have to discover the format by trial jq.",
+  "default_json": {
+    "_when": "No --report flag. Full response inline.",
+    "run": {
+      "status": "completed",
+      "command": "echo hi",
+      "pane": { "name": "infra", "id": "0:1.0", "stable_id": "%3", "host": "prod-01", "cwd": "/srv", "cmd": "bash", "locked": null },
+      "diff": "+hi",
+      "exit_code": 0,
+      "redacted": 0,
+      "elapsed": "0.2s"
+    },
+    "send": {
+      "status": "sent",
+      "pane": { "name": "repl", "id": "0:1.1", "stable_id": "%4", "host": "local", "cwd": "/home", "cmd": "python", "locked": null },
+      "before": "<ANSI-stripped snapshot of the pane just before the text was sent>"
+    }
+  },
+  "with_report": {
+    "_when": "--report flag set. Bulky fields (before, after, diff, output, screen, panes, matches) are removed and written to the file at `report`; scalars stay inline.",
+    "inline_summary": {
+      "status": "completed",
+      "command": "echo hi",
+      "pane": { "name": "infra", "stable_id": "%3" },
+      "exit_code": 0,
+      "redacted": 0,
+      "elapsed": "0.2s",
+      "report": "/tmp/tb-reports/tb-<nonce>.json"
+    },
+    "report_file": {
+      "_doc": "Read or Grep this path for the full payload, including the bulky fields the summary dropped. Files older than 1h are swept.",
+      "contains": "the exact default_json object for that command"
+    }
+  }
+}
