@@ -1,8 +1,8 @@
-use tb_core::output::{print_json, ReadResponse};
+use tb_core::output::{emit, ReadResponse};
 use tb_core::pane;
 use tb_core::tmux;
 
-pub fn run(target: &str, lines: u32, force: bool, plain: bool) {
+pub fn run(target: &str, lines: u32, force: bool, plain: bool, report: bool) {
     let (pane_id, info) = match pane::resolve_target(target, force) {
         Ok(r) => r,
         Err(e) => tb_core::output::print_error(&e.to_string()),
@@ -17,10 +17,10 @@ pub fn run(target: &str, lines: u32, force: bool, plain: bool) {
         print!("{content}");
     } else {
         let line_count = content.lines().count();
-        print_json(&ReadResponse {
+        emit(&ReadResponse {
             pane: info,
             output: content,
             lines: line_count,
-        });
+        }, report);
     }
 }

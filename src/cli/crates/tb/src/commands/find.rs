@@ -1,8 +1,8 @@
-use tb_core::output::{print_json, FindMatch, FindResponse};
+use tb_core::output::{emit, FindMatch, FindResponse};
 use tb_core::pane;
 use tb_core::tmux;
 
-pub fn run(pattern: &str, plain: bool) {
+pub fn run(pattern: &str, plain: bool, report: bool) {
     let panes = match pane::list_panes() {
         Ok(p) => p,
         Err(e) => tb_core::output::print_error(&e.to_string()),
@@ -36,6 +36,6 @@ pub fn run(pattern: &str, plain: bool) {
             );
         }
     } else {
-        print_json(&FindResponse { matches });
+        emit(&FindResponse { matches }, report);
     }
 }

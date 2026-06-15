@@ -19,6 +19,11 @@ struct Cli {
     /// Include full before/after pane capture + mechanism detail (debugging)
     #[arg(long, global = true)]
     verbose: bool,
+
+    /// Spill bulky output to a $TMPDIR/tb-reports/ file; print a compact
+    /// summary with a `report` path to Read/Grep instead of a large blob.
+    #[arg(long, global = true)]
+    report: bool,
 }
 
 #[derive(clap::Subcommand)]
@@ -223,21 +228,21 @@ fn main() {
 
     let cli = Cli::parse();
     match cli.command {
-        Commands::List { all } => commands::list::run(all, cli.plain),
+        Commands::List { all } => commands::list::run(all, cli.plain, cli.report),
         Commands::Read { target, lines } => {
             let target = resolve_target_or_current(target.as_deref());
-            commands::read::run(&target, lines, cli.force, cli.plain)
+            commands::read::run(&target, lines, cli.force, cli.plain, cli.report)
         }
-        Commands::Find { pattern } => commands::find::run(&pattern, cli.plain),
+        Commands::Find { pattern } => commands::find::run(&pattern, cli.plain, cli.report),
         Commands::Status { target } => {
             let target = resolve_target_or_current(target.as_deref());
-            commands::status::run(&target, cli.force, cli.plain)
+            commands::status::run(&target, cli.force, cli.plain, cli.report)
         }
         Commands::Send {
             target,
             text,
             no_enter,
-        } => commands::send::run(&target, &text, no_enter, cli.force, cli.plain, false),
+        } => commands::send::run(&target, &text, no_enter, cli.force, cli.plain, cli.report),
         Commands::Signal { target, key } => {
             commands::signal::run(&target, &key, cli.force, cli.plain)
         }
@@ -248,9 +253,9 @@ fn main() {
         Commands::Start { target, command } => {
             commands::start::run(&target, &command, cli.force, cli.plain)
         }
-        Commands::Poll { handle } => commands::poll::run(&handle, cli.plain, cli.verbose),
-        Commands::Await { handle, timeout } => commands::await_cmd::run(&handle, timeout, cli.plain, cli.verbose),
-        Commands::Cancel { handle } => commands::cancel::run(&handle, cli.plain, cli.verbose),
+        Commands::Poll { handle } => commands::poll::run(&handle, cli.plain, cli.verbose, cli.report),
+        Commands::Await { handle, timeout } => commands::await_cmd::run(&handle, timeout, cli.plain, cli.verbose, cli.report),
+        Commands::Cancel { handle } => commands::cancel::run(&handle, cli.plain, cli.verbose, cli.report),
         Commands::Vault { action } => match action {
             VaultAction::Store { name, pane, ttl } => {
                 commands::vault::run_store(&name, &pane, ttl.as_deref(), cli.plain)
@@ -286,7 +291,7 @@ fn main() {
             target,
             command,
             timeout,
-        } => commands::run::run(&target, &command, timeout, cli.force, cli.plain, cli.verbose),
+        } => commands::run::run(&target, &command, timeout, cli.force, cli.plain, cli.verbose, cli.report),
         Commands::Init { zsh, bash, fish } => {
             let shell = if zsh { Some("zsh") } else if bash { Some("bash") }
                         else if fish { Some("fish") } else { None };

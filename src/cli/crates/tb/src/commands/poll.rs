@@ -1,8 +1,8 @@
 use tb_core::capture;
 use tb_core::handle::Handle;
-use tb_core::output::{print_json, PollResponse};
+use tb_core::output::{emit, PollResponse};
 
-pub fn run(handle_id: &str, plain: bool, _verbose: bool) {
+pub fn run(handle_id: &str, plain: bool, _verbose: bool, report: bool) {
     let mut handle = match Handle::load(handle_id) {
         Ok(h) => h,
         Err(e) => tb_core::output::print_error(&e.to_string()),
@@ -48,7 +48,7 @@ pub fn run(handle_id: &str, plain: bool, _verbose: bool) {
             print!("{d}");
         }
     } else {
-        print_json(&PollResponse {
+        emit(&PollResponse {
             handle: handle.id,
             status: handle.status,
             stabilized,
@@ -57,6 +57,6 @@ pub fn run(handle_id: &str, plain: bool, _verbose: bool) {
             pane_current_command,
             redacted: redacted_count,
             elapsed: handle.elapsed,
-        });
+        }, report);
     }
 }

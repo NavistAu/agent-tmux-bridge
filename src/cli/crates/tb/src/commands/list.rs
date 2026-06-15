@@ -1,7 +1,7 @@
-use tb_core::output::{print_json, ListResponse};
+use tb_core::output::{emit, ListResponse};
 use tb_core::pane;
 
-pub fn run(show_all: bool, plain: bool) {
+pub fn run(show_all: bool, plain: bool, report: bool) {
     let panes = match pane::list_panes() {
         Ok(p) => p,
         Err(e) => tb_core::output::print_error(&e.to_string()),
@@ -29,6 +29,6 @@ pub fn run(show_all: bool, plain: bool) {
             );
         }
     } else {
-        print_json(&ListResponse { panes });
+        emit(&ListResponse { panes }, report);
     }
 }

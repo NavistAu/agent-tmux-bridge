@@ -1,10 +1,10 @@
 use std::time::Duration;
 use tb_core::capture;
 use tb_core::handle::Handle;
-use tb_core::output::{print_json, RunResponse};
+use tb_core::output::{emit, RunResponse};
 use tb_core::pane;
 
-pub fn run(handle_id: &str, timeout: u64, plain: bool, verbose: bool) {
+pub fn run(handle_id: &str, timeout: u64, plain: bool, verbose: bool, report: bool) {
     let mut handle = match Handle::load(handle_id) {
         Ok(h) => h,
         Err(e) => tb_core::output::print_error(&e.to_string()),
@@ -33,7 +33,7 @@ pub fn run(handle_id: &str, timeout: u64, plain: bool, verbose: bool) {
                 locked: None,
             });
 
-        print_json(&RunResponse {
+        emit(&RunResponse {
             status: handle.status,
             command: handle.command,
             pane: pane_info,
@@ -45,6 +45,6 @@ pub fn run(handle_id: &str, timeout: u64, plain: bool, verbose: bool) {
             exit_code: ec,
             redacted: redacted_count,
             elapsed: handle.elapsed.unwrap_or_default(),
-        });
+        }, report);
     }
 }

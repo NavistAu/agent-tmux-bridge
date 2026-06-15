@@ -17,11 +17,11 @@ pub fn run(target: &str, text: &str, no_enter: bool, force: bool, plain: bool, r
     // snapshot is unused, and capturing there would let `tb send --plain` start
     // failing before it sends (Codex SF3 — a behavior change for plain mode).
     // Captured before the send so it reflects the pane the text lands in.
-    let before = if plain {
-        None
+    let before: String = if plain {
+        String::new() // unused on the plain branch (we don't emit JSON there)
     } else {
         match tmux::capture_pane(&pane_id, BEFORE_LINES) {
-            Ok(c) => Some(strip_ansi(&c)),
+            Ok(c) => strip_ansi(&c),
             Err(e) => tb_core::output::print_error(&e.to_string()),
         }
     };
@@ -39,12 +39,11 @@ pub fn run(target: &str, text: &str, no_enter: bool, force: bool, plain: bool, r
     if plain {
         println!("sent to {}", info.id);
     } else {
-        // `before` is always Some on this branch (plain == false above).
         emit(
             &SendResponse {
                 status: "sent".to_string(),
                 pane: info,
-                before: before.unwrap_or_default(),
+                before,
             },
             report,
         );

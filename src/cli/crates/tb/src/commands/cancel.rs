@@ -1,9 +1,9 @@
 use tb_core::capture;
 use tb_core::handle::Handle;
-use tb_core::output::{print_json, CancelResponse};
+use tb_core::output::{emit, CancelResponse};
 use tb_core::pane;
 
-pub fn run(handle_id: &str, plain: bool, _verbose: bool) {
+pub fn run(handle_id: &str, plain: bool, _verbose: bool, report: bool) {
     let mut handle = match Handle::load(handle_id) {
         Ok(h) => h,
         Err(e) => tb_core::output::print_error(&e.to_string()),
@@ -35,13 +35,13 @@ pub fn run(handle_id: &str, plain: bool, _verbose: bool) {
                 cmd: String::new(),
                 locked: None,
             });
-        print_json(&CancelResponse {
+        emit(&CancelResponse {
             handle: handle.id,
             status: handle.status,
             pane: pane_info,
             diff: handle.diff,
             exit_code: ec,
             elapsed: handle.elapsed,
-        });
+        }, report);
     }
 }
