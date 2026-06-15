@@ -176,6 +176,54 @@ pub fn print_json<T: Serialize>(response: &T) {
     println!("{}", serde_json::to_string_pretty(response).unwrap());
 }
 
+/// Top-level JSON keys whose values are large free text / lists. Under
+/// `--report` these are dropped from the inline summary and live only in the
+/// spilled report file. Everything else (status, exit_code, handle, pane,
+/// elapsed, redacted, …) stays inline so the caller can branch without opening
+/// the file.
+const BULKY_KEYS: &[&str] = &[
+    "before", "after", "diff", "output", "screen", "panes", "matches",
+];
+
+/// Build the compact summary: drop bulky keys, add the `report` path.
+fn build_summary(mut full: serde_json::Value, report_path: &str) -> serde_json::Value {
+    if let Some(obj) = full.as_object_mut() {
+        for k in BULKY_KEYS {
+            obj.remove(*k);
+        }
+        obj.insert(
+            "report".to_string(),
+            serde_json::Value::String(report_path.to_string()),
+        );
+    }
+    full
+}
+
+/// Emit a response. Default: pretty JSON to stdout (same as `print_json`).
+/// With `report`: spill the full JSON to a `$TMPDIR/tb-reports/` file and print
+/// only the compact summary (scalars + a `report` path to Grep/Read).
+///
+/// If the spill cannot be written, we DO NOT drop the bulky fields — that would
+/// lose output and hand back a path to a nonexistent file (Codex BLOCKER 5).
+/// Instead we fall back to printing the full JSON inline, with a stderr note.
+pub fn emit<T: Serialize>(response: &T, report: bool) {
+    if !report {
+        print_json(response);
+        return;
+    }
+    let full = serde_json::to_value(response).unwrap();
+    match crate::report::write_report(&full) {
+        Some(path) => {
+            let summary = build_summary(full, &path);
+            println!("{}", serde_json::to_string_pretty(&summary).unwrap());
+        }
+        None => {
+            eprintln!("tb: --report spill failed; emitting full output inline");
+            println!("{}", serde_json::to_string_pretty(&full).unwrap());
+        }
+    }
+}
+
 /// Print a JSON error to stderr and exit with code.
 pub fn print_error(error: &str) -> ! {
     eprintln!(
@@ -186,4 +234,35 @@ pub fn print_error(error: &str) -> ! {
         .unwrap()
     );
     std::process::exit(1);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde::Serialize;
+
+    #[derive(Serialize)]
+    struct Fake {
+        status: String,
+        exit_code: i32,
+        diff: String,
+        before: String,
+    }
+
+    #[test]
+    fn test_build_summary_drops_bulky_keeps_scalars() {
+        let f = Fake {
+            status: "completed".into(),
+            exit_code: 0,
+            diff: "huge".into(),
+            before: "screen".into(),
+        };
+        let full = serde_json::to_value(&f).unwrap();
+        let summary = build_summary(full, "/tmp/tb-reports/x.json");
+        assert_eq!(summary["status"], "completed");
+        assert_eq!(summary["exit_code"], 0);
+        assert_eq!(summary["report"], "/tmp/tb-reports/x.json");
+        assert!(summary.get("diff").is_none(), "bulky diff dropped");
+        assert!(summary.get("before").is_none(), "bulky before dropped");
+    }
 }
