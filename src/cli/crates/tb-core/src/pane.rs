@@ -89,15 +89,24 @@ pub fn list_panes() -> Result<Vec<PaneInfo>> {
     Ok(panes)
 }
 
+/// Pick the single pane id whose name equals `codeword` from a pane list.
+/// Errors if zero (NotFound) or more than one (Ambiguous) match.
+fn select_unique<'a>(panes: &'a [PaneInfo], codeword: &str) -> Result<&'a PaneInfo> {
+    let mut matches = panes.iter().filter(|p| p.name.as_deref() == Some(codeword));
+    let first = matches.next().ok_or_else(|| TcbError::CodewordNotFound(codeword.to_string()))?;
+    if let Some(second) = matches.next() {
+        return Err(TcbError::CodewordAmbiguous(
+            codeword.to_string(),
+            format!("{} and {}", first.stable_id, second.stable_id),
+        ));
+    }
+    Ok(first)
+}
+
 /// Resolve a codeword to a `PaneId`. Returns error if not found.
 pub fn resolve_codeword(codeword: &str) -> Result<PaneId> {
     let panes = list_panes()?;
-    for pane in &panes {
-        if pane.name.as_deref() == Some(codeword) {
-            return Ok(pane.stable_id.clone());
-        }
-    }
-    Err(TcbError::CodewordNotFound(codeword.to_string()))
+    Ok(select_unique(&panes, codeword)?.stable_id.clone())
 }
 
 /// Resolve a pane target to `(PaneId, PaneInfo)`.
@@ -109,11 +118,12 @@ pub fn resolve_codeword(codeword: &str) -> Result<PaneId> {
 pub fn resolve_target(target: &str, force: bool) -> Result<(PaneId, PaneInfo)> {
     let panes = list_panes()?;
 
-    // First try as codeword
-    for pane in &panes {
-        if pane.name.as_deref() == Some(target) {
-            return Ok((pane.stable_id.clone(), pane.clone()));
-        }
+    // First try as codeword (fail closed on duplicates).
+    match select_unique(&panes, target) {
+        Ok(p) => return Ok((p.stable_id.clone(), p.clone())),
+        Err(TcbError::CodewordAmbiguous(a, b)) => return Err(TcbError::CodewordAmbiguous(a, b)),
+        Err(TcbError::CodewordNotFound(_)) => {} // fall through to id/coordinate resolution
+        Err(e) => return Err(e),
     }
 
     // Try as stable_id (%N) or coordinate
@@ -231,6 +241,37 @@ fn extract_hostname(pane: &PaneId) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn pane(name: &str, id: &str) -> PaneInfo {
+        PaneInfo {
+            name: Some(name.into()),
+            id: id.into(),
+            stable_id: PaneId::parse(id).unwrap(),
+            host: String::new(),
+            cwd: String::new(),
+            cmd: String::new(),
+            locked: None,
+        }
+    }
+
+    #[test]
+    fn select_unique_errors_on_duplicate() {
+        let panes = vec![pane("dup", "%1"), pane("dup", "%2")];
+        assert!(matches!(
+            super::select_unique(&panes, "dup"),
+            Err(TcbError::CodewordAmbiguous(_, _))
+        ));
+    }
+
+    #[test]
+    fn select_unique_ok_on_single_and_notfound_on_zero() {
+        let panes = vec![pane("a", "%1"), pane("b", "%2")];
+        assert_eq!(super::select_unique(&panes, "a").unwrap().stable_id.as_str(), "%1");
+        assert!(matches!(
+            super::select_unique(&panes, "z"),
+            Err(TcbError::CodewordNotFound(_))
+        ));
+    }
 
     #[test]
     fn test_parse_ssh_target() {

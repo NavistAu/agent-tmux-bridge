@@ -14,6 +14,9 @@ pub enum TcbError {
     #[error("codeword '{0}' is already in use by pane {1}")]
     CodewordTaken(String, String),
 
+    #[error("codeword '{0}' is ambiguous — matches panes {1} (run `tb prune`/`tb clear` to fix)")]
+    CodewordAmbiguous(String, String),
+
     #[error("pane '{0}' is locked by session {1}")]
     PaneLocked(String, String),
 
