@@ -5,6 +5,7 @@ use crate::tmux;
 
 const TCB_NAME_OPTION: &str = "@tb_name";
 const TCB_LOCK_OPTION: &str = "@tb_lock";
+const TCB_NS_OPTION: &str = "@tb_ns";
 
 /// Raw pane data from tmux list-panes.
 #[derive(Debug)]
@@ -72,11 +73,13 @@ pub fn list_panes() -> Result<Vec<PaneInfo>> {
             Err(_) => continue,
         };
         let locked = tmux::get_pane_option(&stable_id, TCB_LOCK_OPTION).unwrap_or(None);
+        let ns = tmux::get_pane_option(&stable_id, TCB_NS_OPTION).unwrap_or(None);
 
         let host = extract_hostname(&stable_id).unwrap_or_default();
 
         panes.push(PaneInfo {
             name,
+            ns,
             id: raw.coordinate,
             stable_id,
             host,
@@ -147,6 +150,7 @@ pub fn resolve_target(target: &str, force: bool) -> Result<(PaneId, PaneInfo)> {
             // Force: return a minimal PaneInfo for the resolved pane
             let info = PaneInfo {
                 name: None,
+                ns: None,
                 id: target.to_string(),
                 stable_id: stable_id.clone(),
                 host: String::new(),
@@ -198,6 +202,18 @@ pub fn get_pane_info(codeword: &str) -> Result<PaneInfo> {
     Ok(info)
 }
 
+/// Filter panes by namespace. `None` = default namespace only (panes with no
+/// `@tb_ns`); `Some(ns)` = only that namespace; `all = true` = no filtering.
+pub fn filter_by_ns(panes: Vec<PaneInfo>, ns: Option<&str>, all: bool) -> Vec<PaneInfo> {
+    if all {
+        return panes;
+    }
+    panes
+        .into_iter()
+        .filter(|p| p.ns.as_deref() == ns)
+        .collect()
+}
+
 /// Best-effort parse of `user@host` from a pane title. SSH sessions commonly
 /// set the title to "user@host: cwd" or "user@host". Returns None if no
 /// `user@host` token is present.
@@ -245,6 +261,7 @@ mod tests {
     fn pane(name: &str, id: &str) -> PaneInfo {
         PaneInfo {
             name: Some(name.into()),
+            ns: None,
             id: id.into(),
             stable_id: PaneId::parse(id).unwrap(),
             host: String::new(),
@@ -318,5 +335,22 @@ mod tests {
         assert_eq!(panes.len(), 1);
         // First-seen coordinate wins
         assert_eq!(panes[0].coordinate, "main:0.0");
+    }
+
+    #[test]
+    fn filter_by_ns_default_excludes_namespaced() {
+        let a = pane("a", "%1");
+        let mut b = pane("b", "%2"); b.ns = Some("proj".into());
+        let out = super::filter_by_ns(vec![a, b], None, false);
+        assert_eq!(out.len(), 1);
+        assert_eq!(out[0].name.as_deref(), Some("a"));
+    }
+
+    #[test]
+    fn filter_by_ns_named_and_all() {
+        let a = pane("a", "%1");
+        let mut b = pane("b", "%2"); b.ns = Some("proj".into());
+        assert_eq!(super::filter_by_ns(vec![a.clone(), b.clone()], Some("proj"), false).len(), 1);
+        assert_eq!(super::filter_by_ns(vec![a, b], None, true).len(), 2);
     }
 }

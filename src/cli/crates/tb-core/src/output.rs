@@ -10,6 +10,9 @@ use serde::Serialize;
 #[derive(Debug, Clone, Serialize)]
 pub struct PaneInfo {
     pub name: Option<String>,
+    /// Namespace label (`@tb_ns`); `None` means the default namespace.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub ns: Option<String>,
     pub id: String,
     pub stable_id: PaneId,
     pub host: String,
