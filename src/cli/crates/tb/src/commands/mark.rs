@@ -47,11 +47,13 @@ pub fn run_unmark(name: Option<&str>) {
     });
 }
 
-pub fn run_clear() {
+pub fn run_clear(ns: Option<&str>, all_ns: bool) {
     let panes = match pane::list_panes() {
         Ok(p) => p,
         Err(e) => tb_core::output::print_error(&e.to_string()),
     };
+
+    let panes = pane::filter_by_ns(panes, ns, all_ns);
 
     let mut cleared = Vec::new();
     for pane_info in panes {
@@ -70,11 +72,13 @@ pub fn run_clear() {
     });
 }
 
-pub fn run_prune() {
+pub fn run_prune(ns: Option<&str>, all_ns: bool) {
     let panes = match pane::list_panes() {
         Ok(p) => p,
         Err(e) => tb_core::output::print_error(&e.to_string()),
     };
+
+    let panes = pane::filter_by_ns(panes, ns, all_ns);
 
     let mut pruned = Vec::new();
     for pane_info in panes {

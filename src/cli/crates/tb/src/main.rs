@@ -24,6 +24,14 @@ struct Cli {
     /// summary with a `report` path to Read/Grep instead of a large blob.
     #[arg(long, global = true)]
     report: bool,
+
+    /// Operate on a specific namespace (default: the unnamespaced set)
+    #[arg(long, global = true)]
+    ns: Option<String>,
+
+    /// Operate across all namespaces
+    #[arg(long, global = true)]
+    all_ns: bool,
 }
 
 #[derive(clap::Subcommand)]
@@ -228,7 +236,7 @@ fn main() {
 
     let cli = Cli::parse();
     match cli.command {
-        Commands::List { all } => commands::list::run(all, cli.plain, cli.report),
+        Commands::List { all } => commands::list::run(all, cli.plain, cli.report, cli.ns.as_deref(), cli.all_ns),
         Commands::Read { target, lines } => {
             let target = resolve_target_or_current(target.as_deref());
             commands::read::run(&target, lines, cli.force, cli.plain, cli.report)
@@ -248,8 +256,8 @@ fn main() {
         }
         Commands::Mark { name, pane } => commands::mark::run_mark(&name, pane.as_deref()),
         Commands::Unmark { name } => commands::mark::run_unmark(name.as_deref()),
-        Commands::Clear => commands::mark::run_clear(),
-        Commands::Prune => commands::mark::run_prune(),
+        Commands::Clear => commands::mark::run_clear(cli.ns.as_deref(), cli.all_ns),
+        Commands::Prune => commands::mark::run_prune(cli.ns.as_deref(), cli.all_ns),
         Commands::Start { target, command } => {
             commands::start::run(&target, &command, cli.force, cli.plain)
         }
