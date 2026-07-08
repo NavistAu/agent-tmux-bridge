@@ -8,6 +8,12 @@ INSTALLER_URL="https://raw.githubusercontent.com/navistau/claude-plugins/main/in
 
 VERSION=$(python3 -c "import json; print(json.load(open('${PLUGIN_ROOT}/.claude-plugin/plugin.json'))['version'])")
 
+# Check local dev version file first (gitignored, manually created)
+LOCAL_VERSION_FILE="${PLUGIN_ROOT}/data/.binary-version"
+if [[ -f "$LOCAL_VERSION_FILE" ]] && [[ "$(cat "$LOCAL_VERSION_FILE")" == "$VERSION" ]]; then
+  exit 0
+fi
+
 VERSION_FILE="${DATA_DIR}/.binary-version"
 if [[ -f "${DATA_DIR}/bin/tb" ]] && [[ -f "${DATA_DIR}/bin/tb-vault" ]] && [[ -f "$VERSION_FILE" ]] && [[ "$(cat "$VERSION_FILE")" == "$VERSION" ]]; then
   exit 0
