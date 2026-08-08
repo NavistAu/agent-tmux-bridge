@@ -83,7 +83,7 @@ The same format string should absorb `#{pane_title}` while it is being edited, r
 
 Notes on specific removals:
 
-- **`send` no longer returns the pre-send screen at level 0.** It moves to level 1. The safety purpose it was added for (`commit 2e15a5e`, detecting an unexpected dialog before driving further) is better served by tranche B's delta and by tranche D′'s guard; a caller that genuinely wants the screen asks with `-v`.
+- **`send` no longer returns the pre-send screen at level 0.** It moves to level 1, where it *is* the ladder's "current pane screen" for this command — `send` has no other screen to show, since it never captures after transmitting (tranche B §4a). It is not a level-2 `before`/`after` pair; there is no `after`. The safety purpose it was added for (`commit 2e15a5e`, detecting an unexpected dialog before driving further) is better served by tranche B's delta and by tranche D′'s guard; a caller that genuinely wants the whole screen asks with `-v`.
 - **`StatusResponse.screen` is deleted outright.** It is not a pane capture: `status.rs:53` sets it to the literal string `"normal"`, unconditionally. It is a vestige of the probe/mode work, superseded by `tb mode`, and carries no information. Removing it is part of the breaking change; `tb status` gains no screen at any verbosity level, and a caller wanting the screen uses `tb read`.
 - **`status` keeps `vault_running` at level 0** — it is a decision scalar, since a caller must know whether secrets can be sent. **`secrets_available` moves to level 1**: it is a list whose length grows with the vault, and a caller that needs it can ask.
 - **`redacted` is suppressed when zero** but always present when nonzero. Redaction is security-relevant and must stay visible whenever it fired.

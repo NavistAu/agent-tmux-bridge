@@ -61,15 +61,18 @@ tb chooses between two representations automatically and labels which it used.
 Detection, stated exactly:
 
 - If `old` is empty, there is no baseline to scroll. Everything in `new` is new content, `delta=append`.
-- Otherwise search `k` over the **half-open** range `0..old.len()`, ascending, and take the **first** `k` satisfying `old[k..] == new[..old.len()-k]`. That `k` is how far the screen scrolled; `new[old.len()-k..]` is the new content.
-- If no `k` in that range matches, fall through to `diff`.
+- Otherwise search `k` over the **half-open** range `0..old.len()`, ascending. For each candidate let `overlap = old.len() - k`.
+  - **Skip the candidate if `overlap > new.len()`.** The slice `new[..overlap]` does not exist and indexing it would panic. This guard comes before the comparison, not after.
+  - Otherwise compare `old[k..] == new[..overlap]`. Take the **first** `k` that matches.
+- On a match, `k` is how far the screen scrolled and `new[overlap..]` is the new content.
+- If every candidate is skipped or fails to match, fall through to `diff`.
 
 Two properties this pins down:
 
 - **The bound is exclusive on purpose.** `k == old.len()` would compare two empty slices, succeed vacuously, and declare the whole screen new. Excluding it from the range is what prevents that, so the vacuous case is never reachable rather than merely disfavoured.
 - **Ascending order is required, not an optimisation.** The first match is the least scroll, which retains the most overlap and claims the least content as new.
 
-`k == 0` means no scroll — pure append below unchanged content. If `new` is shorter than `old[k..]` for every candidate `k`, no match exists and the result is `diff`.
+`k == 0` means no scroll — pure append below unchanged content. A `new` shorter than every candidate overlap leaves no viable `k`, and the result is `diff`.
 
 On a ~50-line screen this is trivially cheap. It is the common case for chat TUIs and log tails, and by far the cheapest representation.
 
