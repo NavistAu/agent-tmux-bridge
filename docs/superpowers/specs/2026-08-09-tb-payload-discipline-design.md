@@ -64,7 +64,7 @@ Level 2 matches the current `--verbose` meaning ("include full before/after pane
 | `list` | tabular: `name`, `stable_id`, `kind`, `cwd` |
 | `find` | tabular: `name`, `stable_id`, `matched_line` |
 | `read` | content; plus `view` and `delta` once tranche B lands |
-| `send` | `status`; plus `view`, `delta`, and the delta body once tranche B lands, plus `peer` when the pane is an agent pane being driven with `--force` (tranche D′) |
+| `send` | `status`; plus `view`, `delta`, and the delta body once tranche B lands |
 | `run` | `exit_code`, `diff`; `redacted` **only when nonzero** |
 | `start` | `handle` |
 | `poll` | `status`, `diff`, `exit_code` |
@@ -73,6 +73,8 @@ Level 2 matches the current `--verbose` meaning ("include full before/after pane
 | `status` | `kind`, `host`, `cwd`, `ssh_target`, `vault_running`; plus `peer`, `peer_status` once tranche D′ lands |
 | `mark` / `unmark` / `clear` / `prune` | `status` and the affected names |
 | `vault list` | tabular: `name`, `ttl`, `pane` |
+
+**Forced agent-pane responses carry `peer`.** Once tranche D′ lands, any command that proceeded on an agent pane because `--force` was passed — `read`, `send`, `run`, `start`, `wait` — adds `peer` and `peer_status` to its level-0 fields. `tb start` is the sole exception in `text` format, per §3. This is additive to every row above and is not repeated in each.
 
 **`list` now reports `kind`, and it must stay free.** `list_panes` (`pane.rs:58`) already costs **four** subprocess calls per pane: three `get_pane_option` lookups (`@tb_name`, `@tb_lock`, `@tb_ns`) plus `extract_hostname`, which runs its own `display-message` (`pane.rs:240`). Classification must not add a fifth. Extend the existing `list-panes` format string (`pane.rs:60`) with `#{alternate_on}` and `#{pane_in_mode}` — the two flags `classify` needs beyond `pane_current_command`, which the string already carries — and classify locally from data already fetched.
 
@@ -92,7 +94,7 @@ Notes on specific removals:
 New global `--format text|csv|json`. Default is chosen by command shape:
 
 - **Tabular commands** (`list`, `find`, `vault list`) default to **CSV** with a header row. Values must be written by a real CSV writer, not string concatenation: pane titles and `cwd` are arbitrary user text and will contain commas and quotes.
-- **Every other command** defaults to **text**: one header line of `key=value` scalars, then the primary payload verbatim. Example shape for `tb run`:
+- **Every other command** defaults to **text**: one `key=value` line per scalar, in the order the level-0 table lists them, then a blank line, then the primary payload verbatim. One scalar per line, never several packed onto one. Example shape for `tb run`:
 
   ```
   exit_code=0
@@ -103,6 +105,8 @@ New global `--format text|csv|json`. Default is chosen by command shape:
 - `--plain` is retained as an alias for `--format text`. It appears in SKILL.md examples and is already in use; keeping it costs one match arm.
 
 **`tb start` text output must stay a bare handle and nothing else.** SKILL.md documents `HANDLE=$(tb start build "cargo build --release" --plain)`, and `start.rs:21` currently prints the bare id. Under the new default the same must hold with no flag at all, and no `key=value` header line — a header would silently corrupt every captured handle. This is the one command where text output is a single scalar with no framing.
+
+This exemption is **absolute and outranks every other rule in these three specs**, including tranche D′'s forced-`peer` decoration. In `text` format `tb start` emits the handle and nothing else, at every verbosity level, agent pane or not. A caller needing `peer` from a forced `start` asks for `--format json`. Anything printed to stdout beside the handle breaks command substitution, which is the documented way to use the command.
 
 ### 4. `PaneInfo` correction
 

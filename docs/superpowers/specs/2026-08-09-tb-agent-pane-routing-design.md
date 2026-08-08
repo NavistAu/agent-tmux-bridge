@@ -81,6 +81,8 @@ At level 0 (see tranche A), on `status`, inside the guard error, and on any comm
 
 Including `peer` on forced responses is deliberate: a caller that overrode the guard should keep being told, in every response, that it is hand-driving an agent pane. Unforced commands on non-agent panes carry neither field.
 
+**One exception: `tb start` in `text` format never carries them.** Its stdout is a bare handle for `HANDLE=$(tb start …)`, and any extra line breaks that capture. See tranche A §3. A forced `start` on an agent pane reports `peer` under `--format json` only.
+
 At level 1 and above: `session_id`, and `peer_cwd` — the session's working directory. It is named `peer_cwd`, not `cwd`, because `status` already reports the **pane's** `cwd` at level 0 and the two are not necessarily the same directory.
 
 `tb list` gains `agent` as a possible `kind` value in its tabular output. Tranche A makes `list` classify panes from data the existing `list-panes` format string already returns, at no extra subprocess cost — but resolving `agent` needs the process walk from §2, which runs for each pane that would otherwise classify `Tui`. On a server with many Claude panes that is one walk each, within a single `tb list` invocation.
