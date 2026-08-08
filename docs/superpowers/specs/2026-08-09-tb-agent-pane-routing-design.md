@@ -1,0 +1,141 @@
+# tb — Agent-pane detection and routing (tranche D′)
+
+Date: 2026-08-09
+Status: Design / spec — approved, not implemented
+
+## Problem
+
+When a Claude Code session drives another Claude Code session running in a tmux pane, tb makes it screen-scrape a TUI: full-screen captures containing borders, a status line, a keybind footer, a spinner, and a re-rendered transcript, repeated on every poll. It is the most expensive thing tb is routinely asked to do, and as of Claude Code 2.1.224 it is unnecessary.
+
+**Cross-session messaging** (`https://code.claude.com/docs/en/cross-session-messaging`) gives one session a direct channel to another on the same machine, over a per-session Unix socket, never through Anthropic servers. `ListAgents` discovers reachable sessions; `SendMessage` delivers plain text into the target's turn. Verified in this session: `ListAgents` lists a peer as
+
+```
+skilleval-8-23zrat-f9 [e1cd80]  ·  interactive  ·  tmux main:@23.%175
+```
+
+— Claude Code already knows which tmux pane a session occupies.
+
+That channel is strictly better than scraping for this case. It eliminates the screen entirely, it delivers input without `send-keys` (no bracketed-paste or autocomplete mangling), and the reply arrives as a message rather than as pixels to be parsed.
+
+**So tb's job is not to build a channel. It is to stop the caller from scraping a pane that has a better one.**
+
+## What this tranche does not cover
+
+Cross-session messaging reaches only same-machine sessions that bind an inbox socket. It does not reach a session on another machine (cross-machine is reply-only — a session here cannot initiate), inside a container (separate filesystem, so the registry is invisible), or started in bare mode (no socket bound).
+
+An earlier draft proposed an out-of-band hook-and-transcript channel for those cases. **It is cut.** The author confirmed all Claude panes they drive are local interactive sessions. Should that change — Claude running on a homelab host over ssh, or in a container — the case returns and deserves its own spec.
+
+## Verified and unverified facts
+
+**Verified in this session:**
+
+- The session registry lives at `~/.claude/sessions/<pid>.json`, one file per session.
+- Its fields are: `pid`, `sessionId`, `cwd`, `startedAt`, `procStart`, `version`, `peerProtocol`, `kind`, `entrypoint`, `name`, `nameSource`, `status`, `updatedAt`, `statusUpdatedAt`.
+- `kind` takes values including `interactive` and `bg`. `status` values observed in the wild: `idle`, `shell`, and `null`.
+- `name` is the address `SendMessage` uses. It is set by `/rename` or `--name`, otherwise derived from the working directory's folder name.
+
+**Unverified — the implementation must prove it first:**
+
+- That a tmux pane can be mapped to its session by taking `#{pane_pid}` and walking descendants until a pid matches a registry filename. This is the assumption the whole tranche rests on. An attempt to confirm it in the design session was garbled by a multiline process command line, and the plugin's own PreToolUse hook blocks raw `tmux` calls from the agent.
+
+**Ruled out:**
+
+- Matching a pane to a session by `cwd`. The live registry contains five interactive sessions sharing `~/ws/demo.sh` (`demo-sh-be`, `demo-sh-8f`, `demo-sh-7c`, `demo-sh-73`, `demo-sh-5f`). The mapping is not unique.
+- Detecting a Claude pane by `#{pane_current_command}`. Observed live, it reports a version string (`2.1.220`) for such panes, which `normalize_cmd` reduces to `"2"`. See the tranche A spec for the wider consequences.
+
+**Treat the registry as an undocumented implementation detail.** Its path and schema are not part of the public docs. A missing file, absent field, or changed shape must degrade to "no peer resolved, no guard applied" — never to an error.
+
+## Scope of changes
+
+### 1. `PaneKind::Agent`
+
+Add a variant to the enum in `pane_kind.rs:6`.
+
+**Precedence becomes:** `agent > tui > ssh > shell > repl > unknown`.
+
+A Claude pane sets `alternate_on`, so it classifies as `Tui` today. `Agent` requires a successfully resolved registry entry — a pane that looks like a TUI but resolves to no session stays `Tui`.
+
+**Cost control:** the registry walk runs only when a pane would otherwise classify as `Tui`, and its result is cached per `(pane_id, pane_pid)` for the lifetime of the tb process. `detect_full` is called on every `run_command` and `start_command`, so an uncached process walk on each would be a real cost.
+
+### 2. Peer resolution
+
+Given a `PaneId`:
+
+1. Read `#{pane_pid}`.
+2. Walk its descendant processes.
+3. For each descendant pid, test for `<config_dir>/sessions/<pid>.json`, where `config_dir` is `$CLAUDE_CONFIG_DIR` when set and `~/.claude` otherwise. Do not hardcode the home-relative path.
+4. On a hit, parse `name`, `status`, `sessionId`, `kind`.
+
+On any failure — no matching pid, unreadable file, unparseable JSON, missing `name` — resolution returns nothing and the pane classifies as `Tui`.
+
+**Self-reference.** tb is frequently run *from inside* a Claude session, against that same session's pane. Resolution must detect this and report no peer, because a session cannot `SendMessage` itself and the guard would otherwise trap an agent reading its own screen. Detect it by resolving tb's own ancestry to a session the same way, and comparing `sessionId`. A pane that resolves to the calling session classifies `Tui`, not `Agent`.
+
+**`kind: bg`.** A background session resolved through a pane pid is still reachable by `SendMessage` and is treated exactly like an interactive one. The field is parsed for reporting, not for gating.
+
+### 3. New response fields
+
+At level 0 (see tranche A) on `status`, and inside the guard error:
+
+- `peer` — the session `name`; the address `SendMessage` takes.
+- `peer_status` — the registry `status` verbatim (`idle`, `shell`, …), or absent when null.
+
+At level 1 and above: `session_id`, and the session's `cwd`.
+
+`tb list` gains `agent` as a possible `kind` value in its tabular output. Tranche A makes `list` classify panes from data the existing `list-panes` format string already returns, at no extra subprocess cost — but resolving `agent` needs the process walk from §2, which runs per pane that would otherwise classify `Tui`. On a server with many Claude panes that is one walk each. Bound it with the same `(pane_id, pane_pid)` cache, so a `list` immediately followed by a `status` pays once.
+
+### 4. Soft guard
+
+`tb send`, `tb read`, and `tb run` **refuse** on a pane with a resolved peer unless `--force` is passed. These are the three scraping paths.
+
+The error must name the peer and the way out:
+
+```
+error: pane 'worker' is Claude session 'skilleval-c0' (idle)
+       use SendMessage to reach it, or --force to drive the TUI directly
+```
+
+**Not guarded:**
+
+- `tb signal` — sending `C-c` or `Escape` to a stuck agent is legitimate and has no messaging equivalent.
+- `tb status` and `tb list` — they are how a caller discovers the peer in the first place.
+- `tb mark` / `unmark` / `clear` / `prune` — registration is orthogonal.
+
+`--force` already exists as a global flag (`main.rs:16`), where it means "operate on unregistered panes". Overloading it is acceptable: both meanings are "I know what I'm doing, proceed on this pane". Document both meanings in SKILL.md rather than adding a second flag.
+
+### 5. Skill changes
+
+`plugin/skills/tmux-bridge/SKILL.md` gains:
+
+- A core rule: **a pane with a `peer` is addressed with `SendMessage`, not `send`/`read`/`run`.**
+- `agent` added to the documented `kind` values, and to the "pick the command for the pane kind" rule.
+- Documentation of `--force` for the genuine cases — driving the target TUI's own menus, or answering a dialog that messaging cannot reach.
+- A setup note on **`crossSessionInbound`**. A receiving session in `bypassPermissions` mode **holds** inbound messages for the user's approval by default. Worker panes commonly run in bypass, so unattended driver-to-worker messaging needs `crossSessionInbound: accept` in the worker's settings. This is the failure a user would otherwise hit with no clear cause, and it belongs in the skill rather than being discovered.
+
+## Testing
+
+- **Registry parsing** — unit tests over fixture files: a well-formed entry, one missing `name`, one with unknown `status`, one with malformed JSON. All but the first resolve to no peer, none error.
+- **Classification precedence** — a pane with `alternate_on` and a resolved session classifies `Agent`; the same pane with no resolved session classifies `Tui`.
+- **Cache** — the registry walk runs once per `(pane_id, pane_pid)` within a process.
+- **Guard** — integration tests that `send`, `read`, and `run` refuse on an agent pane; that `--force` bypasses each; and that `signal`, `status`, and `list` are unaffected.
+- **Self-reference** — tb run from inside a Claude session against that session's own pane resolves to no peer and is not guarded.
+- **`$CLAUDE_CONFIG_DIR`** — with the variable set to a fixture directory, resolution reads from there and not from `~/.claude`.
+- **Degradation** — with the sessions directory absent entirely, every command behaves exactly as it does today.
+
+## Verification criteria
+
+1. The pane-to-session mapping is demonstrated working before any other work in this tranche proceeds. If it cannot be made reliable, the tranche degrades to reporting `kind: agent` with no `peer` and no guard, and that outcome is recorded in this spec.
+2. `tb status <claude pane>` reports `kind: agent`, the correct `peer` name, and a `peer_status`.
+3. `tb list` shows `agent` as the kind for that pane and `tui` for a `vim` pane.
+4. `tb send <claude pane> "x"` fails with an error naming the peer; `tb send --force` succeeds.
+5. `tb read` and `tb run` behave the same way.
+6. `tb signal <claude pane> C-c` succeeds without `--force`.
+7. A TUI pane that is not a Claude session (`vim`, `k9s`) is unaffected by every part of this tranche.
+8. With the registry directory removed, tb behaves identically to the pre-tranche build.
+9. SKILL.md documents the `SendMessage` rule, the `agent` kind, `--force`, and the `crossSessionInbound: accept` requirement.
+
+## Non-goals
+
+- **Proxying messages.** tb does not wrap `SendMessage` in a `tb ask` verb. The caller has the tool already; duplicating it inside tb would add a second, worse path to the same socket.
+- **Reaching sessions cross-machine, in containers, or in bare mode.** Cut, per the section above.
+- **Reading the target's transcript.** Unnecessary once the reply arrives as a message.
+- **Any change to how non-agent panes are captured.** That is tranches A and B.

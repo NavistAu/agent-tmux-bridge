@@ -1,0 +1,148 @@
+# tb — Response payload discipline (tranche A)
+
+Date: 2026-08-09
+Status: Design / spec — approved, not implemented
+
+## Problem
+
+Every tb response carries more than the caller asked for, and the caller is usually an LLM paying per token.
+
+Concrete, from the current code and a live `tb list`:
+
+- **`PaneInfo` rides on every response** (`output.rs:11`) — eight fields (`name`, `ns`, `id`, `stable_id`, `host`, `cwd`, `cmd`, `locked`). A `tb send` needs at most the codeword.
+- **`SendResponse.before` returns a full pre-send screen on every send** (`output.rs:69`). This is the single largest default payload in the tool.
+- **`StatusResponse.screen` returns a full screen** on what is nominally a metadata query (`output.rs:41`).
+- **`PollResponse.pane_current_command`** rides every poll of a loop (`output.rs:136`).
+- **`ReadResponse.lines`** is derivable from the content it accompanies (`output.rs:35`).
+- **JSON is pretty-printed** (`output.rs:183`, `serde_json::to_string_pretty`), so every response pays for indentation.
+
+Two of those fields are also **wrong**. `PaneInfo.host` is populated from `#{pane_title}` (`pane.rs:78`, `extract_hostname` at `pane.rs:240`), which on a Claude Code pane is the current task description. `PaneInfo.cmd` is `#{pane_current_command}` (`pane.rs:60`), which on the same panes reports a version string. Observed live:
+
+```
+"host": "✳ Execute phase 6 backup plane implementation plan",
+"cmd": "2.1.220",
+```
+
+This has a second-order effect worth recording: `normalize_cmd("2.1.220")` returns `"2"` (`pane_kind.rs:25` treats a digit-led suffix as a version separator), so such panes only classify correctly because `alternate_on` forces `PaneKind::Tui` first. Command-name detection is not reliable for these panes — which is why tranche D′ resolves agent panes from a process registry rather than the command name.
+
+`tb run` already gates `before`/`after` behind `--verbose` (`output.rs:109`). That is the right pattern; this tranche generalises it and makes lean the default.
+
+## Decisions taken
+
+- **The lean payload is the new default**, not an opt-in flag. An agent that must remember a flag will not remember it, so an opt-in version would leave real-world calls fat. This is a breaking change to the JSON contract and ships as a plugin major bump.
+- Verbosity is a **repeatable count flag**, replacing the current boolean `--verbose` (`main.rs:21`).
+- Output **format is chosen per command shape** by default, with an explicit override.
+
+## Scope of changes
+
+### 1. Verbosity ladder
+
+Replace the global boolean `--verbose` with a repeatable global `-v` / `--verbose` count. Level 0 is the default.
+
+| Level | Adds to the response |
+|---|---|
+| 0 | Decision scalars + the primary payload only |
+| 1 (`-v`) | Current pane screen, where the command has one |
+| 2 (`-vv`) | `before` / `after` captures |
+| 3 (`-vvv`) | Full `PaneInfo` object, timings, capture mechanism detail |
+
+Levels are cumulative. `-vv` implies everything at `-v`.
+
+The existing boolean `--verbose` maps to level 2 (its current meaning: "include full before/after pane capture + mechanism detail"), so a single `--verbose` keeps working with approximately its old semantics.
+
+### 2. Level-0 payload per command
+
+`pane` collapses to a **bare string** at level 0 — the registered codeword, or the `stable_id` (`%N`) when the pane is unregistered. The full `PaneInfo` object returns at level 3.
+
+| Command | Level-0 fields |
+|---|---|
+| `list` | tabular: `name`, `stable_id`, `kind`, `cwd` |
+| `find` | tabular: `name`, `stable_id`, `matched_line` |
+| `read` | content only |
+| `send` | `status`; plus `peer` when tranche D′ resolves one |
+| `run` | `exit_code`, `diff`; `redacted` **only when nonzero** |
+| `start` | `handle` |
+| `poll` | `status`, `diff`, `exit_code` |
+| `await` | `status`, `diff`, `exit_code` |
+| `cancel` | `status`, `diff`, `exit_code` |
+| `status` | `kind`, `host`, `cwd`, `ssh_target`; plus `peer`, `peer_status` once tranche D′ lands |
+| `mark` / `unmark` / `clear` / `prune` | `status` and the affected names |
+| `vault list` | tabular: `name`, `ttl`, `pane` |
+
+**`list` now reports `kind`, and it must stay free.** `list_panes` (`pane.rs:58`) already costs three `get_pane_option` subprocess calls per pane; classification must not add a fourth. Extend the existing `list-panes` format string (`pane.rs:60`) with `#{alternate_on}` and `#{pane_in_mode}` — the two flags `classify` needs beyond `pane_current_command`, which the string already carries — and classify locally from data already fetched.
+
+Notes on specific removals:
+
+- **`send` no longer returns the pre-send screen at level 0.** It moves to level 1. The safety purpose it was added for (`commit 2e15a5e`, detecting an unexpected dialog before driving further) is better served by tranche B's delta and by tranche D′'s guard; a caller that genuinely wants the screen asks with `-v`.
+- **`status` no longer returns `screen` at level 0.** Moves to level 1.
+- **`redacted` is suppressed when zero** but always present when nonzero. Redaction is security-relevant and must stay visible whenever it fired.
+- **`elapsed`** moves to level 3. It is diagnostic, not a decision scalar.
+- **`command`** echo is dropped from `run`/`start` responses — the caller supplied it.
+
+### 3. Output formats
+
+New global `--format text|csv|json`. Default is chosen by command shape:
+
+- **Tabular commands** (`list`, `find`, `vault list`) default to **CSV** with a header row. Values must be written by a real CSV writer, not string concatenation: pane titles and `cwd` are arbitrary user text and will contain commas and quotes.
+- **Every other command** defaults to **text**: one header line of `key=value` scalars, then the primary payload verbatim. Example shape for `tb run`:
+
+  ```
+  exit_code=0
+  <diff>
+  ```
+
+- `--format json` produces the structured form for programmatic use. JSON output switches from `to_string_pretty` to compact serialisation; `--report` files stay pretty-printed since they are read by humans and by Grep.
+- `--plain` is retained as an alias for `--format text`. It appears in SKILL.md examples and is already in use; keeping it costs one match arm.
+
+### 4. `PaneInfo` correction
+
+- Add **`title`** — the raw `#{pane_title}`. This is what `host` currently holds.
+- Redefine **`host`** — the ssh `user@host` when the pane is an ssh session, otherwise the local hostname. The existing `parse_user_host` helper (`pane.rs:217`) supplies the ssh case; the local case is a `hostname` lookup, cached per process.
+- Audit **`cmd`**. Establish what `#{pane_current_command}` actually returns for a Claude Code pane — observed live as the version string `2.1.220` — and add the answer as a code comment beside the format string at `pane.rs:60`, so the next reader does not re-derive it. `cmd` keeps carrying the raw tmux value; the correction is that nothing may treat it as authoritative for classification, which `pane_kind::classify` already avoids by giving `alternate_on` precedence.
+- When `PaneInfo` rides on **another command's** response, `title`, `host`, `cmd`, `ns`, `locked`, and `id` are level-3 fields; only `name` / `stable_id` surface below that. `tb status` is the exception — pane metadata is its entire purpose, so it reports `host`, `cwd`, and `kind` at level 0 per §2.
+
+### 5. `--report` interaction
+
+`--report` is unchanged in mechanism: full JSON spilled to `$TMPDIR/tb-reports/`, compact summary inline with a `report` path. Two adjustments:
+
+- The `BULKY_KEYS` drop list (`output.rs:191`) is now largely redundant at level 0, since the lean response has already omitted those fields. Keep the list — it still applies when `--report` is combined with `-v` or higher.
+- The spilled file always contains the **full** response (level-3 equivalent) regardless of the caller's verbosity, so `--report` remains a complete escape hatch.
+
+### 6. Coordinated documentation and version bump
+
+The following must change in the **same commit** as the code, because they document field names the agent relies on:
+
+- `plugin/skills/tmux-bridge/SKILL.md` — command table, all worked examples, the `--report` section, and a new section describing the verbosity ladder and formats.
+- `plugin/skills/tmux-bridge/report-structure.json` — the report shape.
+- `plugin/.claude-plugin/plugin.json` — version `2.1.0` → `3.0.0`.
+
+## Testing
+
+The existing integration suite (`src/cli/crates/tb/tests/integration/`) asserts JSON field names throughout and will need rewriting. This is a substantial share of the tranche's work, not an afterthought.
+
+- **Golden tests per command per level.** For each command, assert the exact field set at levels 0, 1, 2, 3. These are the regression net for the whole tranche.
+- **CSV quoting.** A pane whose `title` or `cwd` contains a comma, a double quote, and a newline must round-trip through a CSV parser.
+- **`redacted` visibility.** A vault-stored secret in command output is still redacted, and `redacted` is present and nonzero at level 0.
+- **`--plain` alias.** Produces byte-identical output to `--format text`.
+- **`--report` completeness.** The spilled file contains the full response even when the caller ran at level 0.
+- **Backwards flag.** A single `--verbose` yields level 2.
+
+## Verification criteria
+
+1. `tb run <shell> "false"` at level 0 returns `exit_code` and `diff` and nothing else; no `pane` object, no `command` echo, no `elapsed`.
+2. `tb send <pane> "x"` at level 0 does not include a pane screen; `tb send -v` does.
+3. `tb status <pane>` at level 0 does not include `screen`; `tb status -v` does.
+4. `tb list` with no flags emits CSV with a header row, and a pane title containing a comma parses correctly.
+5. `tb list --format json` emits compact JSON, not pretty-printed.
+6. `tb --verbose run …` (boolean form) returns `before` and `after`, matching level 2.
+7. A pane whose command output contains a stored secret still reports a nonzero `redacted` at level 0.
+8. `tb read --report` at level 0 prints a `report` path, and the file at that path contains the full screen.
+9. `PaneInfo.host` on an ssh pane is `user@host`; on a local Claude pane it is the local hostname, and the task description appears under `title`.
+10. `plugin.json` is at `3.0.0` and SKILL.md contains no reference to a removed field.
+
+## Non-goals
+
+- Changing what tb captures. This tranche changes only what it *reports*.
+- Delta or cursor semantics for `read`/`send` — that is tranche B.
+- Any agent-pane awareness — that is tranche D′.
+- A model-based summarisation layer. Trimming the payload to decision scalars (§2) is as far as this tranche goes; routing captures through a cheap model to summarise them would add an API dependency to a binary that currently has none, and is deferred until there is evidence the trimmed payload is still too big.

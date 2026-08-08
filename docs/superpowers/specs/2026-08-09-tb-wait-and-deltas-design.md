@@ -1,0 +1,127 @@
+# tb — Blocking wait and cross-call screen deltas (tranche B)
+
+Date: 2026-08-09
+Status: Design / spec — approved, not implemented
+
+## Problem
+
+Driving a TUI through tb costs tokens in two multiplying ways: the caller reads the screen many times, and each read returns the whole screen.
+
+**Poll amplification.** For a `tui` pane, `run_command` falls through to `wait_for_stabilization` (`capture.rs:172`), which returns only when two 500-line captures 50 ms apart are **byte-identical**. Any animated element defeats this — a spinner, an elapsed-seconds counter, a token meter. The call times out, and the caller falls back to a loop of `tb read` to watch for completion. One interaction costs N full screens.
+
+**Duplicated content.** `tb read` returns 50 lines with no memory of what the caller was already shown (`read.rs:11`), and `tb send` returns the entire pre-send screen (`output.rs:69`). Consecutive reads of a chat-style TUI are near-identical.
+
+`tb run` already returns a diff rather than a screen. This tranche brings `read`, `send`, and a new `wait` up to the same standard, and fixes the stabilization predicate that makes the TUI path unusable today.
+
+## Decisions taken
+
+- Delta state is keyed by a **caller-supplied view name** (`--as`). When the caller does not supply one, tb **mints a name, uses it, and returns it** so the caller can thread it into subsequent calls.
+- The stability predicate **tolerates volatile lines**. It does not need tranche C's full region decomposition.
+
+## Scope of changes
+
+### 1. View store
+
+A view is the last screen tb emitted to a particular caller for a particular pane.
+
+**Location:** `<temp_dir>/tb-views/<server_pid>-<pane_id>-<view>.json`, using `std::env::temp_dir()` exactly as the handle store (`handle.rs:24`) and the report store (`report.rs:14`) already do.
+
+**Contents:** `server_pid`, `pane_id` (a `PaneId`, never a coordinate — see CLAUDE.md's pane identity invariant), `view` name, `captured_at`, `revision` (monotonic per view), and the ANSI-stripped screen text.
+
+**Staleness:** the same rule `Handle::load` applies — a record whose `server_pid` does not match the running tmux server is rejected and deleted, because `%N` ids reset on server restart and would otherwise alias to a different pane. A stale or missing view is not an error; it degrades to returning the full screen and starting a new view.
+
+**Sweeping:** views older than one hour are swept, matching the existing report sweep interval.
+
+### 2. View naming
+
+New flag `--as <name>`, accepted by `read`, `send`, and `wait`.
+
+- **Supplied:** tb reads the view of that name, returns the delta since it, and updates it.
+- **Omitted:** tb mints a name, returns the full screen, and includes `view=<name>` in the response. The caller threads that value into later calls to get deltas.
+
+The trade-off is explicit and must be documented in SKILL.md: **a caller that ignores the returned `view` name never gets deltas.** The mechanism is correct under concurrency — two agents driving the same pane hold separate views and neither steals the other's baseline — but adoption is a skill-instruction problem, not something the binary can enforce.
+
+`--full` returns the whole screen and resets the named view to it.
+
+### 3. Delta shape
+
+tb chooses between two representations automatically and labels which it used.
+
+**append** — when the new screen is a scroll of the old one, return only the lines that are new.
+
+Detection: find the **smallest** `k` in `0..old.len()` such that `old[k..] == new[..old.len()-k]`. That `k` is how far the screen scrolled, and the tail `new[old.len()-k..]` is the new content. Smallest matters: `k == old.len()` satisfies the equality vacuously (both slices empty) and would declare the entire screen new, so searching from `k = 0` upward and taking the first hit is required, not an optimisation. `k == 0` means no scroll — pure append below unchanged content.
+
+On a ~50-line screen this is trivially cheap. It is the common case for chat TUIs and log tails, and by far the cheapest representation.
+
+**diff** — otherwise, a unified diff via the existing `compute_diff` (`capture.rs:11`), which already backs `tb run`.
+
+The response carries `delta=append` or `delta=diff` so the caller knows how to read it, plus the `view` name.
+
+A full redraw (a TUI repainting every cell) legitimately produces a diff the size of the screen. That is no worse than today's behaviour, which always returns the full screen.
+
+### 4. `tb wait`
+
+```
+tb wait <pane> [--until <regex>] [--idle <ms>] [--timeout <secs>] [--as <view>]
+```
+
+Blocks inside tb and returns once a predicate fires, so one tool call replaces a polling loop.
+
+- `--until <regex>` — returns when the regex matches the captured screen. The response includes the matched line.
+- `--idle <ms>` — returns when the screen has been stable for that long, ignoring volatile lines (§5).
+- Both may be given; whichever fires first wins.
+- Neither given: defaults to `--idle 500`.
+- `--timeout` defaults to 60 seconds. Exhausting it is an error, consistent with the existing `TcbError::Timeout`, and leaves the view untouched so a retry still deltas against the right baseline.
+
+The return payload is the delta since the view, using the same machinery as `read`.
+
+### 5. Volatile-line tolerance
+
+While waiting, tb samples the screen on the existing 50 ms cadence and tracks, per line index, how often that line changed across the most recent samples. A line that changed in **at least 3 of the last 5 samples** is classed volatile and excluded from the stability comparison.
+
+Both numbers are implementation constants, not user-facing options — if they need tuning, that is a code change with a test, not a flag.
+
+This affects **only the predicate**. Volatile lines are never withheld from the caller; the delta returned still contains everything that changed. The distinction matters: hiding content would be tranche C's job and carries risks this tranche does not take on.
+
+### 6. Fix `wait_for_stabilization`
+
+`wait_for_stabilization` (`capture.rs:172`) currently compares full captures for exact equality and is used by `run_command` for `repl`/`tui`/`unknown` panes and by `cancel_handle`. Replace its comparator with the volatility-tolerant one from §5.
+
+This is a bug fix that falls out of the tranche: today `tb run` against any TUI with an animated element cannot succeed, it can only time out.
+
+Two callers change behaviour and both are improvements — `run_command` starts returning for animated TUIs, and `cancel_handle`'s two-second post-interrupt settle stops being defeated by a spinner.
+
+### 7. Capture depth
+
+`capture_pane(pane, 500)` is hardcoded at every call site in `capture.rs` (lines 84, 99, 175, 186, 238, 325, 415, 509, 562). For an alternate-screen TUI there is no scrollback to capture, so the 500 is inert; for a shell pane it makes every diff base 500 lines deep.
+
+Introduce a single constant for the default depth and set it to **200**. This is a judgement call, not a measured optimum: it keeps well beyond a typical screen height while cutting the diff base substantially. Record it as a constant so a future measurement can change it in one place.
+
+## Testing
+
+- **Append detection** — unit tests for: pure append, scroll by one line, scroll by many, no common region (falls back to diff), identical screens (empty delta).
+- **Volatile-line classification** — unit test with a synthetic sample series where one line index changes every sample and others are static; assert the changing line is excluded and the screen is judged stable.
+- **View staleness** — a view whose `server_pid` does not match is rejected and deleted, and the call returns a full screen rather than erroring.
+- **View isolation** — two views on the same pane advance independently.
+- **Minted name round-trip** — a call without `--as` returns a `view` name; passing that name to the next call returns a delta.
+- **Integration (docker)** — `tb wait --until` against a pane that prints a known string after a delay; `tb wait --idle` against a pane running an animated spinner, asserting it returns rather than timing out.
+
+## Verification criteria
+
+1. `tb read <pane>` with no `--as` returns the full screen plus a `view` name.
+2. Passing that `view` name to a second `tb read` after the pane scrolls returns only the new lines, labelled `delta=append`.
+3. A pane that repaints its whole screen returns `delta=diff` for the same sequence.
+4. `tb read --as x --full` returns the whole screen and resets view `x`.
+5. Two views on one pane, advanced alternately, each return correct deltas relative to their own baseline.
+6. `tb wait <pane> --until "Finished"` returns once that string appears, and not before.
+7. `tb wait <pane> --idle 500` against a pane running a spinner returns within a few seconds instead of timing out.
+8. `tb run <tui pane> "<cmd>"` against a pane with an animated element now completes instead of hitting `TcbError::Timeout`.
+9. A view file whose `server_pid` no longer matches the running server is deleted, and the call succeeds with a full screen.
+10. View files older than one hour are swept.
+
+## Non-goals
+
+- Decomposing the screen into named regions, or masking chrome. That is tranche C, deferred.
+- Any awareness of what program occupies the pane. `tb wait` works the same on vim, a log tail, and a shell.
+- Replacing `tb run`'s diff mechanism, which already works.
+- Making deltas mandatory. A caller that never passes `--as` gets today's behaviour, one full screen per call.
