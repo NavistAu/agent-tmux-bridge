@@ -28,6 +28,8 @@ A view is the last screen tb emitted to a particular caller for a particular pan
 
 **Contents:** `server_pid`, `pane_id` (a `PaneId`, never a coordinate — see CLAUDE.md's pane identity invariant), `view` name, `captured_at`, `revision` (monotonic per view), and the ANSI-stripped screen text.
 
+**View names are path components and must be validated.** A name is accepted only if it matches `^[A-Za-z0-9_-]{1,64}$`. Anything else is rejected with an error before any filesystem access. Without this, a name containing `/` or `..` escapes the view directory — `--as ../../etc/foo` would have tb writing outside `<temp_dir>/tb-views/`. Minted names (§2) are drawn from the same alphabet.
+
 **Staleness:** the same rule `Handle::load` applies — a record whose `server_pid` does not match the running tmux server is rejected and deleted, because `%N` ids reset on server restart and would otherwise alias to a different pane. A stale or missing view is not an error; it degrades to returning the full screen and starting a new view.
 
 **Sweeping:** views older than one hour are swept, matching the existing report sweep interval.
@@ -75,6 +77,18 @@ Blocks inside tb and returns once a predicate fires, so one tool call replaces a
 
 The return payload is the delta since the view, using the same machinery as `read`.
 
+### 4a. Combined payload shape with tranche A
+
+Tranche A defines level-0 `read` as content only and level-0 `send` as `status` only. This tranche adds two fields that must survive at level 0, because a caller that cannot see them cannot thread the view or interpret the payload:
+
+| Command | Level-0 fields after both tranches |
+|---|---|
+| `read` | `view`, `delta`, content |
+| `send` | `status`, `view`, `delta` |
+| `wait` | `view`, `delta`, `matched` when `--until` fired, content |
+
+In `text` format these are `key=value` header lines followed by the payload, matching tranche A's shape. In `json` they are top-level fields. Under `--report`, `view`, `delta`, and `matched` are decision scalars and stay **inline**; only the content spills, so `delta` must not be added to `BULKY_KEYS`.
+
 ### 5. Volatile-line tolerance
 
 While waiting, tb samples the screen on the existing 50 ms cadence and tracks, per line index, how often that line changed across the most recent samples. A line that changed in **at least 3 of the last 5 samples** is classed volatile and excluded from the stability comparison.
@@ -85,17 +99,31 @@ This affects **only the predicate**. Volatile lines are never withheld from the 
 
 ### 6. Fix `wait_for_stabilization`
 
-`wait_for_stabilization` (`capture.rs:172`) currently compares full captures for exact equality and is used by `run_command` for `repl`/`tui`/`unknown` panes and by `cancel_handle`. Replace its comparator with the volatility-tolerant one from §5.
+Exact-equality screen comparison appears in **three** places, not one. All three must adopt the volatility-tolerant comparator from §5, or an animated pane still fails on whichever path is missed.
 
-This is a bug fix that falls out of the tranche: today `tb run` against any TUI with an animated element cannot succeed, it can only time out.
+1. **`wait_for_stabilization`** (`capture.rs:172`) — used by `run_command` for `repl`/`tui`/`unknown` panes and by `cancel_handle`.
+2. **`poll_handle`'s diff strategy** (`capture.rs:455`) — compares `current` against `last_poll_snapshot` for exact equality to decide completion. An animated pane never satisfies it, so a `CaptureStrategy::Diff` handle stays `running` forever.
+3. **`poll.rs`'s `stabilized` field** (`poll.rs:16-29`) — captures the pane twice 50 ms apart and reports `a == b`. On any animated pane this reports `stabilized: false` permanently, which is the signal a caller polls on.
 
-Two callers change behaviour and both are improvements — `run_command` starts returning for animated TUIs, and `cancel_handle`'s two-second post-interrupt settle stops being defeated by a spinner.
+Fixing only the first would leave async polling — the path a caller uses for long-running work — just as broken as it is today.
+
+This is a bug fix that falls out of the tranche: `tb run` against a TUI with an animated element currently cannot succeed, it can only time out.
+
+Callers whose behaviour changes, all improvements: `run_command` starts returning for animated TUIs; `cancel_handle`'s two-second post-interrupt settle stops being defeated by a spinner; `tb poll` starts reporting completion and a truthful `stabilized`.
 
 ### 7. Capture depth
 
-`capture_pane(pane, 500)` is hardcoded at every call site in `capture.rs` (lines 84, 99, 175, 186, 238, 325, 415, 509, 562). For an alternate-screen TUI there is no scrollback to capture, so the 500 is inert; for a shell pane it makes every diff base 500 lines deep.
+`capture_pane(pane, 500)` is hardcoded at nine sites in `capture.rs` (lines 84, 99, 175, 186, 238, 325, 415, 509, 562) and at further sites outside it: `commands/poll.rs:18` and `:21`, and seven in `probe.rs` (108, 110, 141, 148, 169, 178, 251). `commands/find.rs:13` uses 100.
 
-Introduce a single constant for the default depth and set it to **200**. This is a judgement call, not a measured optimum: it keeps well beyond a typical screen height while cutting the diff base substantially. Record it as a constant so a future measurement can change it in one place.
+For an alternate-screen TUI there is no scrollback to capture, so the depth is inert; for a shell pane it makes every diff base 500 lines deep.
+
+Introduce a single `tb-core` constant for the default depth and set it to **200**. This is a judgement call, not a measured optimum: it stays well beyond a typical screen height while cutting the diff base substantially.
+
+**Scope of the constant**, so this is not left to the implementer:
+
+- **Adopt it:** all nine `capture.rs` sites and both `poll.rs` sites. These feed diffs and stabilization, which is what the depth costs tokens on.
+- **Leave alone:** `probe.rs`. Its captures are calibration comparisons whose correctness depends on seeing the same region twice, and changing depth there risks the mode-detection work for no token saving — probe output is not returned to the caller.
+- **Leave alone:** `find.rs`'s 100. It is a search window, already smaller than the new default, and deliberately chosen.
 
 ## Testing
 
@@ -104,6 +132,8 @@ Introduce a single constant for the default depth and set it to **200**. This is
 - **View staleness** — a view whose `server_pid` does not match is rejected and deleted, and the call returns a full screen rather than erroring.
 - **View isolation** — two views on the same pane advance independently.
 - **Minted name round-trip** — a call without `--as` returns a `view` name; passing that name to the next call returns a delta.
+- **View name validation** — `--as ../escape`, `--as a/b`, `--as ""`, and a 65-character name are all rejected before any filesystem access; no file is created outside `<temp_dir>/tb-views/`.
+- **Async polling on an animated pane** — a `CaptureStrategy::Diff` handle against a pane with a spinner reaches `completed`, and `tb poll` reports `stabilized: true` once the non-volatile content settles.
 - **Integration (docker)** — `tb wait --until` against a pane that prints a known string after a delay; `tb wait --idle` against a pane running an animated spinner, asserting it returns rather than timing out.
 
 ## Verification criteria
@@ -116,6 +146,8 @@ Introduce a single constant for the default depth and set it to **200**. This is
 6. `tb wait <pane> --until "Finished"` returns once that string appears, and not before.
 7. `tb wait <pane> --idle 500` against a pane running a spinner returns within a few seconds instead of timing out.
 8. `tb run <tui pane> "<cmd>"` against a pane with an animated element now completes instead of hitting `TcbError::Timeout`.
+8a. `tb start` then `tb poll` against the same animated pane reaches `completed` with `stabilized: true`, rather than polling `running` forever.
+8b. `tb read --as "../escape"` is rejected with an error and creates no file.
 9. A view file whose `server_pid` no longer matches the running server is deleted, and the call succeeds with a full screen.
 10. View files older than one hour are swept.
 

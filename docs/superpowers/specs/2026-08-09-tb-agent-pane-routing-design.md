@@ -55,14 +55,14 @@ Add a variant to the enum in `pane_kind.rs:6`.
 
 A Claude pane sets `alternate_on`, so it classifies as `Tui` today. `Agent` requires a successfully resolved registry entry — a pane that looks like a TUI but resolves to no session stays `Tui`.
 
-**Cost control:** the registry walk runs only when a pane would otherwise classify as `Tui`, and its result is cached per `(pane_id, pane_pid)` for the lifetime of the tb process. `detect_full` is called on every `run_command` and `start_command`, so an uncached process walk on each would be a real cost.
+**Cost control:** the registry walk runs only when a pane would otherwise classify as `Tui`, and its result is cached per `(pane_id, pane_pid)` for the lifetime of the tb process. `detect_full` is called on every `run_command` and `start_command`, so an uncached walk on each within one invocation would be a real cost. The cache does not survive the process — see §3.
 
 ### 2. Peer resolution
 
 Given a `PaneId`:
 
 1. Read `#{pane_pid}`.
-2. Walk its descendant processes.
+2. Walk its descendant processes. The repo has no process-tree helper today, and this must work on macOS and Linux, the two platforms cross-session messaging supports. Use one `ps -Ao pid=,ppid=` call to build the whole pid→ppid map in a single subprocess, then walk it in memory. This is portable across both platforms, avoids a subprocess per candidate pid, and avoids `/proc`, which does not exist on macOS. Do not shell out per descendant.
 3. For each descendant pid, test for `<config_dir>/sessions/<pid>.json`, where `config_dir` is `$CLAUDE_CONFIG_DIR` when set and `~/.claude` otherwise. Do not hardcode the home-relative path.
 4. On a hit, parse `name`, `status`, `sessionId`, `kind`.
 
@@ -81,11 +81,13 @@ At level 0 (see tranche A) on `status`, and inside the guard error:
 
 At level 1 and above: `session_id`, and the session's `cwd`.
 
-`tb list` gains `agent` as a possible `kind` value in its tabular output. Tranche A makes `list` classify panes from data the existing `list-panes` format string already returns, at no extra subprocess cost — but resolving `agent` needs the process walk from §2, which runs per pane that would otherwise classify `Tui`. On a server with many Claude panes that is one walk each. Bound it with the same `(pane_id, pane_pid)` cache, so a `list` immediately followed by a `status` pays once.
+`tb list` gains `agent` as a possible `kind` value in its tabular output. Tranche A makes `list` classify panes from data the existing `list-panes` format string already returns, at no extra subprocess cost — but resolving `agent` needs the process walk from §2, which runs for each pane that would otherwise classify `Tui`. On a server with many Claude panes that is one walk each, within a single `tb list` invocation.
+
+The cache in §1 is **per-process only**, and every `tb` call is a fresh process, so it cannot amortise across commands. It bounds repeated resolution *within* one invocation — chiefly `list`, which resolves many panes, and any single command that classifies the same pane more than once. A persistent on-disk cache is deliberately not specified: the registry is already a cheap local file read, and a stale cache would report a peer for a session that has exited.
 
 ### 4. Soft guard
 
-`tb send`, `tb read`, and `tb run` **refuse** on a pane with a resolved peer unless `--force` is passed. These are the three scraping paths.
+`tb send`, `tb read`, `tb run`, `tb start`, and `tb wait` **refuse** on a pane with a resolved peer unless `--force` is passed. These are the five paths that drive or scrape a pane: `start` is `run`'s async twin and sends keys identically, and `wait` (tranche B) exists to watch a screen, which is precisely what an agent pane should not need.
 
 The error must name the peer and the way out:
 
@@ -116,18 +118,18 @@ error: pane 'worker' is Claude session 'skilleval-c0' (idle)
 - **Registry parsing** — unit tests over fixture files: a well-formed entry, one missing `name`, one with unknown `status`, one with malformed JSON. All but the first resolve to no peer, none error.
 - **Classification precedence** — a pane with `alternate_on` and a resolved session classifies `Agent`; the same pane with no resolved session classifies `Tui`.
 - **Cache** — the registry walk runs once per `(pane_id, pane_pid)` within a process.
-- **Guard** — integration tests that `send`, `read`, and `run` refuse on an agent pane; that `--force` bypasses each; and that `signal`, `status`, and `list` are unaffected.
+- **Guard** — integration tests that `send`, `read`, `run`, `start`, and `wait` each refuse on an agent pane; that `--force` bypasses each; and that `signal`, `status`, and `list` are unaffected.
 - **Self-reference** — tb run from inside a Claude session against that session's own pane resolves to no peer and is not guarded.
 - **`$CLAUDE_CONFIG_DIR`** — with the variable set to a fixture directory, resolution reads from there and not from `~/.claude`.
 - **Degradation** — with the sessions directory absent entirely, every command behaves exactly as it does today.
 
 ## Verification criteria
 
-1. The pane-to-session mapping is demonstrated working before any other work in this tranche proceeds. If it cannot be made reliable, the tranche degrades to reporting `kind: agent` with no `peer` and no guard, and that outcome is recorded in this spec.
+1. The pane-to-session mapping is demonstrated working before any other work in this tranche proceeds. If it cannot be made reliable, **the tranche is abandoned, not degraded** — `PaneKind::Agent` is never emitted and tb behaves exactly as it does today. Without a resolved `peer` there is nothing to route a caller to, so a bare `kind: agent` would cost a process walk per pane to deliver no actionable information. This supersedes any earlier framing of a partial fallback.
 2. `tb status <claude pane>` reports `kind: agent`, the correct `peer` name, and a `peer_status`.
 3. `tb list` shows `agent` as the kind for that pane and `tui` for a `vim` pane.
 4. `tb send <claude pane> "x"` fails with an error naming the peer; `tb send --force` succeeds.
-5. `tb read` and `tb run` behave the same way.
+5. `tb read`, `tb run`, `tb start`, and `tb wait` behave the same way.
 6. `tb signal <claude pane> C-c` succeeds without `--force`.
 7. A TUI pane that is not a Claude session (`vim`, `k9s`) is unaffected by every part of this tranche.
 8. With the registry directory removed, tb behaves identically to the pre-tranche build.
