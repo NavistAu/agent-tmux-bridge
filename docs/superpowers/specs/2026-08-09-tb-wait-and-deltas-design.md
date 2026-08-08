@@ -83,11 +83,17 @@ Tranche A defines level-0 `read` as content only and level-0 `send` as `status` 
 
 | Command | Level-0 fields after both tranches |
 |---|---|
-| `read` | `view`, `delta`, content |
-| `send` | `status`, `view`, `delta` |
-| `wait` | `view`, `delta`, `matched` when `--until` fired, content |
+| `read` | `view`, `delta`, `output` |
+| `send` | `status`, `view`, `delta`, `output` |
+| `wait` | `view`, `delta`, `matched` when `--until` fired, `output` |
 
-In `text` format these are `key=value` header lines followed by the payload, matching tranche A's shape. In `json` they are top-level fields. Under `--report`, `view`, `delta`, and `matched` are decision scalars and stay **inline**; only the content spills, so `delta` must not be added to `BULKY_KEYS`.
+`delta` names the representation (`append`, `diff`, or `none` when nothing changed). `output` carries the delta content, reusing the field name `ReadResponse` already uses (`output.rs:34`). When `delta` is `none`, `output` is empty — the cheapest possible answer, and the common one.
+
+In `text` format the scalars are `key=value` header lines followed by `output`, matching tranche A's shape. In `json` they are top-level fields. Under `--report`, `view`, `delta`, and `matched` are decision scalars and stay **inline**; only `output` spills, so `delta` must not be added to `BULKY_KEYS`.
+
+**`send` capture timing.** `send` captures the pane immediately **before** transmitting the text, exactly where `SendResponse.before` is captured today. The delta is that pre-send capture against the caller's view, and the view advances to the pre-send capture. `send` never waits for or reports the post-send screen; a caller that wants the effect of what it sent follows with `wait` or `read`.
+
+This preserves the safety property `before` was added for (`commit 2e15a5e` — notice an unexpected dialog before driving further) at a fraction of the cost: an unchanged pane costs `delta=none` and an empty body instead of a full screen.
 
 ### 5. Volatile-line tolerance
 

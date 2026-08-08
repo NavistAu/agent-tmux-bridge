@@ -74,12 +74,14 @@ On any failure — no matching pid, unreadable file, unparseable JSON, missing `
 
 ### 3. New response fields
 
-At level 0 (see tranche A) on `status`, and inside the guard error:
+At level 0 (see tranche A), on `status`, inside the guard error, and on any command that proceeded on an agent pane because `--force` was passed:
 
 - `peer` — the session `name`; the address `SendMessage` takes.
 - `peer_status` — the registry `status` verbatim (`idle`, `shell`, …), or absent when null.
 
-At level 1 and above: `session_id`, and the session's `cwd`.
+Including `peer` on forced responses is deliberate: a caller that overrode the guard should keep being told, in every response, that it is hand-driving an agent pane. Unforced commands on non-agent panes carry neither field.
+
+At level 1 and above: `session_id`, and `peer_cwd` — the session's working directory. It is named `peer_cwd`, not `cwd`, because `status` already reports the **pane's** `cwd` at level 0 and the two are not necessarily the same directory.
 
 `tb list` gains `agent` as a possible `kind` value in its tabular output. Tranche A makes `list` classify panes from data the existing `list-panes` format string already returns, at no extra subprocess cost — but resolving `agent` needs the process walk from §2, which runs for each pane that would otherwise classify `Tui`. On a server with many Claude panes that is one walk each, within a single `tb list` invocation.
 
@@ -108,7 +110,7 @@ error: pane 'worker' is Claude session 'skilleval-c0' (idle)
 
 `plugin/skills/tmux-bridge/SKILL.md` gains:
 
-- A core rule: **a pane with a `peer` is addressed with `SendMessage`, not `send`/`read`/`run`.**
+- A core rule: **a pane with a `peer` is addressed with `SendMessage`, not `send`/`read`/`run`/`start`/`wait`.**
 - `agent` added to the documented `kind` values, and to the "pick the command for the pane kind" rule.
 - Documentation of `--force` for the genuine cases — driving the target TUI's own menus, or answering a dialog that messaging cannot reach.
 - A setup note on **`crossSessionInbound`**. A receiving session in `bypassPermissions` mode **holds** inbound messages for the user's approval by default. Worker panes commonly run in bypass, so unattended driver-to-worker messaging needs `crossSessionInbound: accept` in the worker's settings. This is the failure a user would otherwise hit with no clear cause, and it belongs in the skill rather than being discovered.

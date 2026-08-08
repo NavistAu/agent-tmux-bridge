@@ -64,7 +64,7 @@ Level 2 matches the current `--verbose` meaning ("include full before/after pane
 | `list` | tabular: `name`, `stable_id`, `kind`, `cwd` |
 | `find` | tabular: `name`, `stable_id`, `matched_line` |
 | `read` | content; plus `view` and `delta` once tranche B lands |
-| `send` | `status`; plus `view` and `delta` once tranche B lands, plus `peer` when tranche D′ resolves one |
+| `send` | `status`; plus `view`, `delta`, and the delta body once tranche B lands, plus `peer` when the pane is an agent pane being driven with `--force` (tranche D′) |
 | `run` | `exit_code`, `diff`; `redacted` **only when nonzero** |
 | `start` | `handle` |
 | `poll` | `status`, `diff`, `exit_code` |
