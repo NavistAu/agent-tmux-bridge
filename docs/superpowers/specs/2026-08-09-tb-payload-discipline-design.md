@@ -67,14 +67,15 @@ Level 2 matches the current `--verbose` meaning ("include full before/after pane
 | `send` | `status`; plus `view`, `delta`, and the delta body once tranche B lands |
 | `run` | `exit_code`, `diff`; `redacted` **only when nonzero** |
 | `start` | `handle` |
-| `poll` | `status`, `diff`, `exit_code` |
+| `poll` | `status`, `stabilized`, `diff`, `exit_code` |
 | `await` | `status`, `diff`, `exit_code` |
 | `cancel` | `status`, `diff`, `exit_code` |
+| `watch` (tranche B) | `view`, `delta`, `output`, `matched` when `--until` fired |
 | `status` | `kind`, `host`, `cwd`, `ssh_target`, `vault_running`; plus `peer`, `peer_status` once tranche D′ lands |
 | `mark` / `unmark` / `clear` / `prune` | `status` and the affected names |
 | `vault list` | tabular: `name`, `ttl`, `pane` |
 
-**Forced agent-pane responses carry `peer`.** Once tranche D′ lands, any command that proceeded on an agent pane because `--force` was passed — `read`, `send`, `run`, `start`, `wait` — adds `peer` and `peer_status` to its level-0 fields. `tb start` is the sole exception in `text` format, per §3. This is additive to every row above and is not repeated in each.
+**Forced agent-pane responses carry `peer`.** Once tranche D′ lands, any command that proceeded on an agent pane because `--force` was passed — `read`, `send`, `run`, `start`, `watch` — adds `peer` and `peer_status` to its level-0 fields. `tb start` is the sole exception in `text` format, per §3. This is additive to every row above and is not repeated in each.
 
 **`list` now reports `kind`, and it must stay free.** `list_panes` (`pane.rs:58`) already costs **four** subprocess calls per pane: three `get_pane_option` lookups (`@tb_name`, `@tb_lock`, `@tb_ns`) plus `extract_hostname`, which runs its own `display-message` (`pane.rs:240`). Classification must not add a fifth. Extend the existing `list-panes` format string (`pane.rs:60`) with `#{alternate_on}` and `#{pane_in_mode}` — the two flags `classify` needs beyond `pane_current_command`, which the string already carries — and classify locally from data already fetched.
 
@@ -98,8 +99,11 @@ New global `--format text|csv|json`. Default is chosen by command shape:
 
   ```
   exit_code=0
+
   <diff>
   ```
+
+  `await` and `watch` are distinct commands and both appear in the table above: `tb await <handle>` blocks on an async handle, `tb watch <pane>` blocks on a pane predicate. See tranche B §4.
 
 - `--format json` produces the structured form for programmatic use. JSON output switches from `to_string_pretty` to compact serialisation; `--report` files stay pretty-printed since they are read by humans and by Grep.
 - `--plain` is retained as an alias for `--format text`. It appears in SKILL.md examples and is already in use; keeping it costs one match arm.

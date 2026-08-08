@@ -11,7 +11,7 @@ Driving a TUI through tb costs tokens in two multiplying ways: the caller reads 
 
 **Duplicated content.** `tb read` returns 50 lines with no memory of what the caller was already shown (`read.rs:11`), and `tb send` returns the entire pre-send screen (`output.rs:69`). Consecutive reads of a chat-style TUI are near-identical.
 
-`tb run` already returns a diff rather than a screen. This tranche brings `read`, `send`, and a new `wait` up to the same standard, and fixes the stabilization predicate that makes the TUI path unusable today.
+`tb run` already returns a diff rather than a screen. This tranche brings `read`, `send`, and a new `watch` up to the same standard, and fixes the stabilization predicate that makes the TUI path unusable today.
 
 ## Decisions taken
 
@@ -36,10 +36,17 @@ A view is the last screen tb emitted to a particular caller for a particular pan
 
 ### 2. View naming
 
-New flag `--as <name>`, accepted by `read`, `send`, and `wait`.
+New flag `--as <name>`, accepted by `read`, `send`, and `watch`.
 
 - **Supplied:** tb reads the view of that name, returns the delta since it, and updates it.
-- **Omitted:** tb mints a name, returns the full screen, and includes `view=<name>` in the response. The caller threads that value into later calls to get deltas.
+- **Omitted:** tb mints a name, uses it, and includes `view=<name>` in the response. The caller threads that value into later calls to get deltas.
+
+What the first call *returns* differs by command, because their purposes differ:
+
+- **`read` and `watch`** return the full screen. Content is what they are for; a first call with nothing to compare against has no smaller honest answer.
+- **`send`** returns `delta=none` and an empty `output`. It captures the pre-send screen and stores it as the new view's baseline, but does **not** print it. `send` is not a read command, and dumping a screen on every first send is precisely the cost tranche A removes. A caller that wants that screen passes `-v`.
+
+This keeps tranche A's rule intact — level-0 `send` never carries a pane screen — while still establishing a baseline the next `read` or `watch` can delta against.
 
 The trade-off is explicit and must be documented in SKILL.md: **a caller that ignores the returned `view` name never gets deltas.** The mechanism is correct under concurrency — two agents driving the same pane hold separate views and neither steals the other's baseline — but adoption is a skill-instruction problem, not something the binary can enforce.
 
@@ -51,7 +58,18 @@ tb chooses between two representations automatically and labels which it used.
 
 **append** — when the new screen is a scroll of the old one, return only the lines that are new.
 
-Detection: find the **smallest** `k` in `0..old.len()` such that `old[k..] == new[..old.len()-k]`. That `k` is how far the screen scrolled, and the tail `new[old.len()-k..]` is the new content. Smallest matters: `k == old.len()` satisfies the equality vacuously (both slices empty) and would declare the entire screen new, so searching from `k = 0` upward and taking the first hit is required, not an optimisation. `k == 0` means no scroll — pure append below unchanged content.
+Detection, stated exactly:
+
+- If `old` is empty, there is no baseline to scroll. Everything in `new` is new content, `delta=append`.
+- Otherwise search `k` over the **half-open** range `0..old.len()`, ascending, and take the **first** `k` satisfying `old[k..] == new[..old.len()-k]`. That `k` is how far the screen scrolled; `new[old.len()-k..]` is the new content.
+- If no `k` in that range matches, fall through to `diff`.
+
+Two properties this pins down:
+
+- **The bound is exclusive on purpose.** `k == old.len()` would compare two empty slices, succeed vacuously, and declare the whole screen new. Excluding it from the range is what prevents that, so the vacuous case is never reachable rather than merely disfavoured.
+- **Ascending order is required, not an optimisation.** The first match is the least scroll, which retains the most overlap and claims the least content as new.
+
+`k == 0` means no scroll — pure append below unchanged content. If `new` is shorter than `old[k..]` for every candidate `k`, no match exists and the result is `diff`.
 
 On a ~50-line screen this is trivially cheap. It is the common case for chat TUIs and log tails, and by far the cheapest representation.
 
@@ -61,13 +79,15 @@ The response carries `delta=append` or `delta=diff` so the caller knows how to r
 
 A full redraw (a TUI repainting every cell) legitimately produces a diff the size of the screen. That is no worse than today's behaviour, which always returns the full screen.
 
-### 4. `tb wait`
+### 4. `tb watch`
 
 ```
-tb wait <pane> [--until <regex>] [--idle <ms>] [--timeout <secs>] [--as <view>]
+tb watch <pane> [--until <regex>] [--idle <ms>] [--timeout <secs>] [--as <view>]
 ```
 
 Blocks inside tb and returns once a predicate fires, so one tool call replaces a polling loop.
+
+**`watch`, not `wait`.** tb already has `tb await <handle>` (`main.rs:127`), which blocks on an async *handle* until a command completes. This new command blocks on a *pane* until its screen satisfies a predicate. Different object, different stop condition. Naming it `wait` would put `tb wait` and `tb await` two letters apart with overlapping meanings, which an agent will get wrong. SKILL.md must state the split in one line: **`await` a handle, `watch` a pane.**
 
 - `--until <regex>` — returns when the regex matches the captured screen. The response includes the matched line.
 - `--idle <ms>` — returns when the screen has been stable for that long, ignoring volatile lines (§5).
@@ -85,13 +105,13 @@ Tranche A defines level-0 `read` as content only and level-0 `send` as `status` 
 |---|---|
 | `read` | `view`, `delta`, `output` |
 | `send` | `status`, `view`, `delta`, `output` |
-| `wait` | `view`, `delta`, `matched` when `--until` fired, `output` |
+| `watch` | `view`, `delta`, `matched` when `--until` fired, `output` |
 
 `delta` names the representation (`append`, `diff`, or `none` when nothing changed). `output` carries the delta content, reusing the field name `ReadResponse` already uses (`output.rs:34`). When `delta` is `none`, `output` is empty — the cheapest possible answer, and the common one.
 
 In `text` format the scalars are `key=value` header lines followed by `output`, matching tranche A's shape. In `json` they are top-level fields. Under `--report`, `view`, `delta`, and `matched` are decision scalars and stay **inline**; only `output` spills, so `delta` must not be added to `BULKY_KEYS`.
 
-**`send` capture timing.** `send` captures the pane immediately **before** transmitting the text, exactly where `SendResponse.before` is captured today. The delta is that pre-send capture against the caller's view, and the view advances to the pre-send capture. `send` never waits for or reports the post-send screen; a caller that wants the effect of what it sent follows with `wait` or `read`.
+**`send` capture timing.** `send` captures the pane immediately **before** transmitting the text, exactly where `SendResponse.before` is captured today. The delta is that pre-send capture against the caller's view, and the view advances to the pre-send capture. `send` never waits for or reports the post-send screen; a caller that wants the effect of what it sent follows with `watch` or `read`.
 
 This preserves the safety property `before` was added for (`commit 2e15a5e` — notice an unexpected dialog before driving further) at a fraction of the cost: an unchanged pane costs `delta=none` and an empty body instead of a full screen.
 
@@ -133,24 +153,25 @@ Introduce a single `tb-core` constant for the default depth and set it to **200*
 
 ## Testing
 
-- **Append detection** — unit tests for: pure append, scroll by one line, scroll by many, no common region (falls back to diff), identical screens (empty delta).
+- **Append detection** — unit tests for: pure append (`k == 0`), scroll by one line, scroll by many, no common region (falls back to `diff`), identical screens (`delta=none`), an empty baseline (all of `new` is content), and a `new` shorter than every candidate overlap (falls back to `diff`). Assert explicitly that a full replacement never reports `append` with the whole screen as new content.
+- **First-call behaviour by command** — `read` and `watch` with no `--as` return the full screen; `send` with no `--as` returns `delta=none` with empty `output` and still establishes the view.
 - **Volatile-line classification** — unit test with a synthetic sample series where one line index changes every sample and others are static; assert the changing line is excluded and the screen is judged stable.
 - **View staleness** — a view whose `server_pid` does not match is rejected and deleted, and the call returns a full screen rather than erroring.
 - **View isolation** — two views on the same pane advance independently.
 - **Minted name round-trip** — a call without `--as` returns a `view` name; passing that name to the next call returns a delta.
 - **View name validation** — `--as ../escape`, `--as a/b`, `--as ""`, and a 65-character name are all rejected before any filesystem access; no file is created outside `<temp_dir>/tb-views/`.
 - **Async polling on an animated pane** — a `CaptureStrategy::Diff` handle against a pane with a spinner reaches `completed`, and `tb poll` reports `stabilized: true` once the non-volatile content settles.
-- **Integration (docker)** — `tb wait --until` against a pane that prints a known string after a delay; `tb wait --idle` against a pane running an animated spinner, asserting it returns rather than timing out.
+- **Integration (docker)** — `tb watch --until` against a pane that prints a known string after a delay; `tb watch --idle` against a pane running an animated spinner, asserting it returns rather than timing out.
 
 ## Verification criteria
 
-1. `tb read <pane>` with no `--as` returns the full screen plus a `view` name.
+1. `tb read <pane>` with no `--as` returns the full screen plus a `view` name; `tb send <pane> "x"` with no `--as` returns a `view` name, `delta=none`, and no screen.
 2. Passing that `view` name to a second `tb read` after the pane scrolls returns only the new lines, labelled `delta=append`.
 3. A pane that repaints its whole screen returns `delta=diff` for the same sequence.
 4. `tb read --as x --full` returns the whole screen and resets view `x`.
 5. Two views on one pane, advanced alternately, each return correct deltas relative to their own baseline.
-6. `tb wait <pane> --until "Finished"` returns once that string appears, and not before.
-7. `tb wait <pane> --idle 500` against a pane running a spinner returns within a few seconds instead of timing out.
+6. `tb watch <pane> --until "Finished"` returns once that string appears, and not before.
+7. `tb watch <pane> --idle 500` against a pane running a spinner returns within a few seconds instead of timing out.
 8. `tb run <tui pane> "<cmd>"` against a pane with an animated element now completes instead of hitting `TcbError::Timeout`.
 8a. `tb start` then `tb poll` against the same animated pane reaches `completed` with `stabilized: true`, rather than polling `running` forever.
 8b. `tb read --as "../escape"` is rejected with an error and creates no file.
@@ -160,6 +181,6 @@ Introduce a single `tb-core` constant for the default depth and set it to **200*
 ## Non-goals
 
 - Decomposing the screen into named regions, or masking chrome. That is tranche C, deferred.
-- Any awareness of what program occupies the pane. `tb wait` works the same on vim, a log tail, and a shell.
+- Any awareness of what program occupies the pane. `tb watch` works the same on vim, a log tail, and a shell.
 - Replacing `tb run`'s diff mechanism, which already works.
 - Making deltas mandatory. A caller that never passes `--as` gets today's behaviour, one full screen per call.

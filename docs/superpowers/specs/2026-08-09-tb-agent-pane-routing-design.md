@@ -77,7 +77,7 @@ On any failure — no matching pid, unreadable file, unparseable JSON, missing `
 At level 0 (see tranche A), on `status`, inside the guard error, and on any command that proceeded on an agent pane because `--force` was passed:
 
 - `peer` — the session `name`; the address `SendMessage` takes.
-- `peer_status` — the registry `status` verbatim (`idle`, `shell`, …), or absent when null.
+- `peer_status` — the registry `status` passed through as an **open string**, not a closed enum. `idle` and `shell` are the values observed, but the registry is undocumented and may add more; an unrecognised value is reported as-is and never invalidates the peer. The field is absent when the registry value is null.
 
 Including `peer` on forced responses is deliberate: a caller that overrode the guard should keep being told, in every response, that it is hand-driving an agent pane. Unforced commands on non-agent panes carry neither field.
 
@@ -91,7 +91,7 @@ The cache in §1 is **per-process only**, and every `tb` call is a fresh process
 
 ### 4. Soft guard
 
-`tb send`, `tb read`, `tb run`, `tb start`, and `tb wait` **refuse** on a pane with a resolved peer unless `--force` is passed. These are the five paths that drive or scrape a pane: `start` is `run`'s async twin and sends keys identically, and `wait` (tranche B) exists to watch a screen, which is precisely what an agent pane should not need.
+`tb send`, `tb read`, `tb run`, `tb start`, and `tb watch` **refuse** on a pane with a resolved peer unless `--force` is passed. These are the five paths that drive or scrape a pane: `start` is `run`'s async twin and sends keys identically, and `watch` (tranche B) exists to watch a screen, which is precisely what an agent pane should not need.
 
 The error must name the peer and the way out:
 
@@ -112,17 +112,17 @@ error: pane 'worker' is Claude session 'skilleval-c0' (idle)
 
 `plugin/skills/tmux-bridge/SKILL.md` gains:
 
-- A core rule: **a pane with a `peer` is addressed with `SendMessage`, not `send`/`read`/`run`/`start`/`wait`.**
+- A core rule: **a pane with a `peer` is addressed with `SendMessage`, not `send`/`read`/`run`/`start`/`watch`.**
 - `agent` added to the documented `kind` values, and to the "pick the command for the pane kind" rule.
 - Documentation of `--force` for the genuine cases — driving the target TUI's own menus, or answering a dialog that messaging cannot reach.
 - A setup note on **`crossSessionInbound`**. A receiving session in `bypassPermissions` mode **holds** inbound messages for the user's approval by default. Worker panes commonly run in bypass, so unattended driver-to-worker messaging needs `crossSessionInbound: accept` in the worker's settings. This is the failure a user would otherwise hit with no clear cause, and it belongs in the skill rather than being discovered.
 
 ## Testing
 
-- **Registry parsing** — unit tests over fixture files: a well-formed entry, one missing `name`, one with unknown `status`, one with malformed JSON. All but the first resolve to no peer, none error.
+- **Registry parsing** — unit tests over fixture files: a well-formed entry resolves; one missing `name` resolves to no peer; one with malformed JSON resolves to no peer; one with an **unrecognised `status`** still resolves, reporting that status verbatim. None error.
 - **Classification precedence** — a pane with `alternate_on` and a resolved session classifies `Agent`; the same pane with no resolved session classifies `Tui`.
 - **Cache** — the registry walk runs once per `(pane_id, pane_pid)` within a process.
-- **Guard** — integration tests that `send`, `read`, `run`, `start`, and `wait` each refuse on an agent pane; that `--force` bypasses each; and that `signal`, `status`, and `list` are unaffected.
+- **Guard** — integration tests that `send`, `read`, `run`, `start`, and `watch` each refuse on an agent pane; that `--force` bypasses each; and that `signal`, `status`, and `list` are unaffected.
 - **Self-reference** — tb run from inside a Claude session against that session's own pane resolves to no peer and is not guarded.
 - **`$CLAUDE_CONFIG_DIR`** — with the variable set to a fixture directory, resolution reads from there and not from `~/.claude`.
 - **Degradation** — with the sessions directory absent entirely, every command behaves exactly as it does today.
@@ -133,7 +133,7 @@ error: pane 'worker' is Claude session 'skilleval-c0' (idle)
 2. `tb status <claude pane>` reports `kind: agent`, the correct `peer` name, and a `peer_status`.
 3. `tb list` shows `agent` as the kind for that pane and `tui` for a `vim` pane.
 4. `tb send <claude pane> "x"` fails with an error naming the peer; `tb send --force` succeeds.
-5. `tb read`, `tb run`, `tb start`, and `tb wait` behave the same way.
+5. `tb read`, `tb run`, `tb start`, and `tb watch` behave the same way.
 6. `tb signal <claude pane> C-c` succeeds without `--force`.
 7. A TUI pane that is not a Claude session (`vim`, `k9s`) is unaffected by every part of this tranche.
 8. With the registry directory removed, tb behaves identically to the pre-tranche build.
