@@ -54,7 +54,9 @@ The trade-off is explicit and must be documented in SKILL.md: **a caller that ig
 
 ### 3. Delta shape
 
-tb chooses between two representations automatically and labels which it used.
+tb chooses between three representations automatically and labels which it used.
+
+**none** — checked **first**, before any append or diff analysis. If `new == old`, the answer is `delta=none` with an empty `output`. Without this precheck the append path would match at `k == 0` and return a zero-length append, which is the same information under a misleading label. This is also the most common outcome when polling a settled pane, so it is the cheapest path as well as the correct one.
 
 **append** — when the new screen is a scroll of the old one, return only the lines that are new.
 
@@ -78,7 +80,7 @@ On a ~50-line screen this is trivially cheap. It is the common case for chat TUI
 
 **diff** — otherwise, a unified diff via the existing `compute_diff` (`capture.rs:11`), which already backs `tb run`.
 
-The response carries `delta=append` or `delta=diff` so the caller knows how to read it, plus the `view` name.
+The response carries `delta=none`, `delta=append`, or `delta=diff` so the caller knows how to read it, plus the `view` name.
 
 A full redraw (a TUI repainting every cell) legitimately produces a diff the size of the screen. That is no worse than today's behaviour, which always returns the full screen.
 
@@ -156,7 +158,8 @@ Introduce a single `tb-core` constant for the default depth and set it to **200*
 
 ## Testing
 
-- **Append detection** — unit tests for: pure append (`k == 0`), scroll by one line, scroll by many, no common region (falls back to `diff`), identical screens (`delta=none`), an empty baseline (all of `new` is content), and a `new` shorter than every candidate overlap (falls back to `diff`). Assert explicitly that a full replacement never reports `append` with the whole screen as new content.
+- **Append detection** — unit tests for: pure append (`k == 0`), scroll by one line, scroll by many, no common region (falls back to `diff`), an empty baseline (all of `new` is content), and a `new` shorter than every candidate overlap (falls back to `diff`, no panic). Assert explicitly that a full replacement never reports `append` with the whole screen as new content.
+- **Identical-screen precheck** — `new == old` reports `delta=none` with empty `output`, and never `append` with a zero-length body.
 - **First-call behaviour by command** — `read` and `watch` with no `--as` return the full screen; `send` with no `--as` returns `delta=none` with empty `output` and still establishes the view.
 - **Volatile-line classification** — unit test with a synthetic sample series where one line index changes every sample and others are static; assert the changing line is excluded and the screen is judged stable.
 - **View staleness** — a view whose `server_pid` does not match is rejected and deleted, and the call returns a full screen rather than erroring.

@@ -81,6 +81,8 @@ Level 2 matches the current `--verbose` meaning ("include full before/after pane
 
 The same format string should absorb `#{pane_title}` while it is being edited, retiring the per-pane `extract_hostname` call and taking `list` from four subprocess calls per pane to three. That is not required by this tranche, but it is free at the point the string changes and directly serves the same goal.
 
+**Scope of the "free" guarantee.** It covers classification into `shell`, `ssh`, `repl`, `tui`, and `unknown`, all of which fall out of data the format string already returns. It does **not** cover `agent`, which tranche D′ adds: that needs the session registry lookup, which costs one `ps` call per `tb list` invocation. That cost is per invocation, not per pane — see tranche D′ §3.
+
 Notes on specific removals:
 
 - **`send` no longer returns the pre-send screen at level 0.** It moves to level 1, where it *is* the ladder's "current pane screen" for this command — `send` has no other screen to show, since it never captures after transmitting (tranche B §4a). It is not a level-2 `before`/`after` pair; there is no `after`. The safety purpose it was added for (`commit 2e15a5e`, detecting an unexpected dialog before driving further) is better served by tranche B's delta and by tranche D′'s guard; a caller that genuinely wants the whole screen asks with `-v`.
@@ -126,6 +128,7 @@ This exemption is **absolute and outranks every other rule in these three specs*
 - The `BULKY_KEYS` drop list (`output.rs:191`) is now largely redundant at level 0, since the lean response has already omitted those fields. Keep the list — it still applies when `--report` is combined with `-v` or higher.
 - The spilled file always contains the **full** response (level-3 equivalent) regardless of the caller's verbosity, so `--report` remains a complete escape hatch.
 - **The inline summary honours `--format`**, exactly as the same command would without `--report`, with one added `report` field carrying the path. It is not forced to JSON. The spilled **file** is always JSON regardless of `--format`, because `report-structure.json` documents it as JSON and the skill tells the agent to Grep it.
+- **`tb start` is exempt in `text` format.** Its level-0 payload is a single scalar with no bulky field, so there is nothing for `--report` to spill. `tb start --report` in text format prints the bare handle and adds no `report` line, because any second line breaks `HANDLE=$(tb start …)`. Under `--format json` it behaves like every other command. This follows from the absolute rule in §3 and is restated here so the two sections cannot be read as conflicting.
 
 ### 6. Coordinated documentation and version bump
 

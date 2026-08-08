@@ -85,7 +85,9 @@ Including `peer` on forced responses is deliberate: a caller that overrode the g
 
 At level 1 and above: `session_id`, and `peer_cwd` — the session's working directory. It is named `peer_cwd`, not `cwd`, because `status` already reports the **pane's** `cwd` at level 0 and the two are not necessarily the same directory.
 
-`tb list` gains `agent` as a possible `kind` value in its tabular output. Tranche A makes `list` classify panes from data the existing `list-panes` format string already returns, at no extra subprocess cost — but resolving `agent` needs the process walk from §2, which runs for each pane that would otherwise classify `Tui`. On a server with many Claude panes that is one walk each, within a single `tb list` invocation.
+`tb list` gains `agent` as a possible `kind` value in its tabular output. Tranche A makes `list` classify into the non-agent kinds from data the existing `list-panes` format string already returns, at no extra subprocess cost. Resolving `agent` is the one kind that costs more, and the cost is bounded:
+
+**The `ps` map is built once per tb invocation, not once per pane.** §2's traversal is a single `ps -Ao pid=,ppid=` call producing the whole pid→ppid table, cached for the process. A `tb list` over fifty panes therefore costs **one** `ps` call plus fifty in-memory walks and at most fifty small file reads — not fifty subprocesses. This is what makes agent resolution affordable in `list` at all, and it qualifies tranche A's "free classification" guarantee rather than contradicting it.
 
 The cache in §1 is **per-process only**, and every `tb` call is a fresh process, so it cannot amortise across commands. It bounds repeated resolution *within* one invocation — chiefly `list`, which resolves many panes, and any single command that classifies the same pane more than once. A persistent on-disk cache is deliberately not specified: the registry is already a cheap local file read, and a stale cache would report a peer for a session that has exited.
 
