@@ -86,21 +86,32 @@ git commit -m "feat(tb-core): add Format enum and csv dependency"
 ```rust
 pub struct OutputCtx { pub format: Format, pub level: u8, pub report: bool }
 
+pub enum Scalar { Str(String), Int(i64), Bool(bool), Null }
+
+pub struct Table { pub headers: Vec<&'static str>, pub rows: Vec<Vec<String>> }
+
+pub enum Payload<'a> { None, Body(&'a str), Table(Table) }
+
 pub trait Render {
-    fn scalars(&self, level: u8) -> Vec<(&'static str, String)>;
-    fn body(&self, level: u8) -> Option<&str> { None }
-    fn table(&self, level: u8) -> Option<(Vec<&'static str>, Vec<Vec<String>>)> { None }
+    fn scalars(&self, level: u8) -> Vec<(&'static str, Scalar)>;
+    fn payload(&self, _level: u8) -> Payload<'_> { Payload::None }
 }
 ```
 
 Contract, which the format backends rely on and the tests must pin:
 - `scalars` returns them in **emission order**; text renders them in that order.
-- A command is *tabular* if `table` returns `Some`. Tabular and body are mutually exclusive.
 - `level` is already clamped to 0..=3 by the caller; implementations need not re-clamp.
+- Every row in a `Table` has exactly `headers.len()` cells. The CSV backend would emit ragged output silently otherwise, so assert this in a debug assertion.
+
+**Why `Scalar` is typed rather than pre-stringified.** JSON is built from this same description, so a `String`-only scalar would emit `"exit_code": "0"` where today's serde output gives `0`, and `"vault_running": "true"` for a bool. That is a regression for anything parsing tb's JSON. The enum keeps type fidelity across all three backends with one implementation. Text renders `Int`/`Bool` via `Display` and `Null` as the literal `null`.
+
+**Why one `payload` method rather than `body` and `table`.** They are mutually exclusive — a command emits one or the other, never both. Two `Option`-returning methods make that a doc comment the type system cannot enforce, and each of the three backends would then have to decide independently which wins when both are `Some`. That is precisely the silent-divergence failure this trait exists to prevent, so the shape makes it unrepresentable instead.
+
+`Payload` borrows for `Body` because the payload is typically a large field the response already owns (`diff`, `output`) and cloning it on every render would be wasteful. `scalars` returns owned values because they are small and usually computed.
 
 - [ ] **Step 1: Write the failing test**
 
-In `output.rs` tests, `render_trait_defaults`: define a minimal struct implementing only `scalars`, assert `body` and `table` both default to `None`.
+In `output.rs` tests, `render_trait_defaults`: define a minimal struct implementing only `scalars`, assert `payload` defaults to `Payload::None`.
 
 - [ ] **Step 2: Run test to verify it fails**
 
@@ -133,17 +144,20 @@ git commit -m "feat(tb-core): add Render trait and OutputCtx"
 Each exposes one function taking `&dyn Render` plus level and returning `String`.
 
 **Behaviours to pin, from spec §3:**
-- **text** — one `key=value` per line in `scalars` order, then a blank line, then `body` if present. No blank line and no trailing newline beyond the body's own when `scalars` is empty. A `None` body emits just the scalars.
-- **csv_out** — header row from `table`'s header, then rows, written through the `csv` crate so quoting is correct. Returns an error if called on a non-tabular response.
-- **json_out** — compact (`to_string`, not `to_string_pretty`), object keyed by `scalars`, with `body` under its command's payload key and `table` as an array of objects.
+- **text** — one `key=value` per line in `scalars` order, then a blank line, then the body if `Payload::Body`. No blank line when the payload is `Payload::None`. `Scalar::Int` and `Scalar::Bool` render via `Display`; `Scalar::Null` renders as the literal `null`.
+- **csv_out** — header row from `Table::headers`, then rows, written through the `csv` crate so quoting is correct. Returns an error on any payload that is not `Payload::Table`.
+- **json_out** — compact (`to_string`, not `to_string_pretty`), object keyed by `scalars` with **native JSON types preserved** from `Scalar` (`Int` → number, `Bool` → boolean, `Null` → null, never quoted strings), `Payload::Body` under its command's payload key, and `Payload::Table` as an array of objects keyed by header.
 
 - [ ] **Step 1: Write the failing tests**
 
 In `render/mod.rs` tests:
 - `text_renders_scalars_then_blank_then_body` — two scalars plus a body; assert exact output including the single blank line.
-- `text_omits_blank_line_when_no_body` — scalars only; assert no trailing blank line.
+- `text_omits_blank_line_when_no_payload` — scalars only; assert no trailing blank line.
+- `text_renders_null_scalar_as_null` — a `Scalar::Null` renders as `key=null`.
 - `csv_quotes_embedded_comma_quote_newline` — one row whose `cwd` cell contains `a,b`, `c"d`, and an embedded newline; assert the output round-trips through `csv::Reader` back to the original cell values.
+- `csv_errors_on_non_table_payload` — a `Payload::Body` response returns an error rather than empty output.
 - `json_is_compact` — assert the rendered string contains no `\n` and no two-space indent.
+- `json_preserves_scalar_types` — assert an `Int` renders as a JSON number, a `Bool` as a boolean, and a `Null` as null. This is the regression guard for the stringification bug the typed `Scalar` exists to prevent, so assert on parsed `serde_json::Value` types, not on substrings.
 
 - [ ] **Step 2: Run tests to verify they fail**
 

@@ -1,5 +1,80 @@
 use crate::pane_id::PaneId;
+use crate::render::Format;
 use serde::Serialize;
+
+/// Context threaded through rendering: selected format, clamped verbosity
+/// level (0..=3), and whether `--report` spilling is active.
+pub struct OutputCtx {
+    pub format: Format,
+    pub level: u8,
+    pub report: bool,
+}
+
+/// A typed scalar value. JSON is built from this same description, so
+/// scalars keep their native type (number, bool, null) across all three
+/// backends instead of being pre-stringified.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Scalar {
+    Str(String),
+    Int(i64),
+    Bool(bool),
+    Null,
+}
+
+/// A tabular payload: header row plus data rows.
+///
+/// Every row must have exactly `headers.len()` cells — the CSV backend
+/// would otherwise emit ragged output silently.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Table {
+    pub headers: Vec<&'static str>,
+    pub rows: Vec<Vec<String>>,
+}
+
+impl Table {
+    /// Build a `Table`, asserting (debug builds only) that every row has
+    /// exactly `headers.len()` cells.
+    pub fn new(headers: Vec<&'static str>, rows: Vec<Vec<String>>) -> Self {
+        let table = Table { headers, rows };
+        debug_assert!(
+            table.rows.iter().all(|r| r.len() == table.headers.len()),
+            "Table row width must match headers.len() ({})",
+            table.headers.len()
+        );
+        table
+    }
+}
+
+/// A response's non-scalar payload. `Body` and `Table` are mutually
+/// exclusive by construction — a command emits one or the other, never
+/// both, so backends never have to arbitrate.
+///
+/// `Body` borrows because the payload is typically a large field the
+/// response already owns (`diff`, `output`), and cloning it on every
+/// render would be wasteful.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Payload<'a> {
+    None,
+    Body(&'a str),
+    Table(Table),
+}
+
+/// A description of a response's output, decoupled from any one format.
+///
+/// Text, CSV, and JSON backends (Task 3) each render the same
+/// `scalars`/`payload` data rather than serializing independently, so
+/// level-based field omission has exactly one implementation.
+///
+/// `level` is already clamped to 0..=3 by the caller.
+pub trait Render {
+    /// Scalar fields in emission order; text renders them in that order.
+    fn scalars(&self, level: u8) -> Vec<(&'static str, Scalar)>;
+
+    /// Non-scalar payload, if this response has one.
+    fn payload(&self, _level: u8) -> Payload<'_> {
+        Payload::None
+    }
+}
 
 /// Pane status info, included in every pane-targeting response.
 ///
@@ -271,5 +346,19 @@ mod tests {
         assert_eq!(summary["report"], "/tmp/tb-reports/x.json");
         assert!(summary.get("diff").is_none(), "bulky diff dropped");
         assert!(summary.get("before").is_none(), "bulky before dropped");
+    }
+
+    struct Minimal;
+
+    impl Render for Minimal {
+        fn scalars(&self, _level: u8) -> Vec<(&'static str, Scalar)> {
+            vec![("status", Scalar::Str("ok".to_string()))]
+        }
+    }
+
+    #[test]
+    fn render_trait_defaults() {
+        let m = Minimal;
+        assert_eq!(m.payload(0), Payload::None);
     }
 }
