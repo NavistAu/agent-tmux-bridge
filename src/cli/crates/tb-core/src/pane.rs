@@ -1,11 +1,18 @@
 use crate::error::{Result, TcbError};
 use crate::output::PaneInfo;
 use crate::pane_id::PaneId;
+use crate::pane_kind;
 use crate::tmux;
+use std::sync::OnceLock;
 
 const TCB_NAME_OPTION: &str = "@tb_name";
 const TCB_LOCK_OPTION: &str = "@tb_lock";
 const TCB_NS_OPTION: &str = "@tb_ns";
+
+/// Number of `|`-separated fields the list-panes format string produces.
+/// `title` is the last field and is parsed with `splitn` (see
+/// `parse_pane_list`) so it may itself contain `|`.
+const FIELD_COUNT: usize = 10;
 
 /// Raw pane data from tmux list-panes.
 #[derive(Debug)]
@@ -22,6 +29,14 @@ struct RawPane {
     height: String,
     #[allow(dead_code)]
     active: bool,
+    // Not yet consumed in production code — carried for Task 7's `kind`
+    // classification (pane_kind::classify), which needs both flags.
+    #[allow(dead_code)]
+    alternate_on: bool,
+    #[allow(dead_code)]
+    pane_in_mode: bool,
+    /// Raw `#{pane_title}`. Arbitrary text, may contain `|`.
+    title: String,
 }
 
 /// Parse tmux list-panes output into RawPane structs.
@@ -32,8 +47,13 @@ fn parse_pane_list(output: &str) -> Vec<RawPane> {
         .lines()
         .filter(|l| !l.is_empty())
         .filter_map(|line| {
-            let parts: Vec<&str> = line.split('|').collect();
-            if parts.len() >= 7 {
+            // splitn, not split: `title` is the last field and pane titles
+            // are arbitrary text that may itself contain `|`. splitn stops
+            // splitting after FIELD_COUNT - 1 delimiters, so any `|` inside
+            // the title stays part of the title instead of fragmenting the
+            // row.
+            let parts: Vec<&str> = line.splitn(FIELD_COUNT, '|').collect();
+            if parts.len() >= FIELD_COUNT {
                 let pane_id = parts[6].to_string();
                 if !seen.insert(pane_id.clone()) {
                     return None; // duplicate from grouped session
@@ -45,7 +65,10 @@ fn parse_pane_list(output: &str) -> Vec<RawPane> {
                     cwd: parts[2].to_string(),
                     width: parts[3].to_string(),
                     height: parts[4].to_string(),
-                    active: parts.get(5).is_some_and(|s| *s == "*"),
+                    active: parts[5] == "*",
+                    alternate_on: parts[7] == "1",
+                    pane_in_mode: parts[8] == "1",
+                    title: parts[9].to_string(),
                 })
             } else {
                 None
@@ -54,10 +77,55 @@ fn parse_pane_list(output: &str) -> Vec<RawPane> {
         .collect()
 }
 
+/// This process's local hostname, resolved once and cached. Cheap to call
+/// repeatedly (`list_panes` calls it once per non-ssh pane) since the
+/// syscall only happens on first use.
+fn local_hostname() -> String {
+    static HOSTNAME: OnceLock<String> = OnceLock::new();
+    HOSTNAME
+        .get_or_init(|| {
+            nix::unistd::gethostname()
+                .map(|s| s.to_string_lossy().into_owned())
+                .unwrap_or_default()
+        })
+        .clone()
+}
+
+/// Resolve `PaneInfo.host`: the `user@host` parsed from `title` when `cmd`
+/// names an ssh-like client, otherwise this process's local hostname. `cmd`
+/// is `#{pane_current_command}`, already in hand from the list-panes format
+/// string, so this needs no extra tmux call.
+///
+/// When the pane is ssh but `title` doesn't parse to a `user@host` (e.g. the
+/// title hasn't updated yet), falls back to `"unknown"` — the same sentinel
+/// `cancel.rs`/`await_cmd.rs` already use for an unresolved `PaneInfo.host`,
+/// so callers see one spelling of "couldn't determine this" rather than two.
+fn resolve_host(cmd: &str, title: &str) -> String {
+    if pane_kind::is_ssh_cmd(cmd) {
+        parse_ssh_target(title).unwrap_or_else(|| "unknown".to_string())
+    } else {
+        local_hostname()
+    }
+}
+
 /// List all tmux panes, enriching with TCB registration info.
 pub fn list_panes() -> Result<Vec<PaneInfo>> {
-    // Use | as separator — tmux 3.4 converts \t to underscore in format output
-    let format = "#{session_name}:#{window_index}.#{pane_index}|#{pane_current_command}|#{pane_current_path}|#{pane_width}|#{pane_height}|#{?pane_active,*,}|#{pane_id}";
+    // Use | as separator — tmux 3.4 converts \t to underscore in format
+    // output. `pane_title` is last (see parse_pane_list's use of splitn),
+    // which protects against a literal `|` inside the title. It does NOT
+    // protect against a literal newline in the title: `list_all_panes`
+    // output is split into rows by `\n` before splitn ever runs, so a title
+    // containing one still corrupts row boundaries. The affected row then
+    // fails the FIELD_COUNT guard and is silently dropped from `tb list`
+    // rather than reported — accepted as a rare, tolerable failure mode.
+    //
+    // Note: for a Claude Code pane, #{pane_current_command} is Claude
+    // Code's own version string (e.g. "2.1.220"), not "claude" — it must
+    // never be treated as authoritative for kind classification.
+    // `pane_kind::classify` already avoids this: `alternate_on`/
+    // `pane_in_mode` take precedence over `cmd`, so such panes still
+    // classify as Tui.
+    let format = "#{session_name}:#{window_index}.#{pane_index}|#{pane_current_command}|#{pane_current_path}|#{pane_width}|#{pane_height}|#{?pane_active,*,}|#{pane_id}|#{alternate_on}|#{pane_in_mode}|#{pane_title}";
     let output = tmux::list_all_panes(format)?;
     let raw_panes = parse_pane_list(&output);
 
@@ -75,13 +143,14 @@ pub fn list_panes() -> Result<Vec<PaneInfo>> {
         let locked = tmux::get_pane_option(&stable_id, TCB_LOCK_OPTION).unwrap_or(None);
         let ns = tmux::get_pane_option(&stable_id, TCB_NS_OPTION).unwrap_or(None);
 
-        let host = extract_hostname(&stable_id).unwrap_or_default();
+        let host = resolve_host(&raw.cmd, &raw.title);
 
         panes.push(PaneInfo {
             name,
             ns,
             id: raw.coordinate,
             stable_id,
+            title: raw.title,
             host,
             cwd: raw.cwd,
             cmd: raw.cmd,
@@ -153,6 +222,7 @@ pub fn resolve_target(target: &str, force: bool) -> Result<(PaneId, PaneInfo)> {
                 ns: None,
                 id: target.to_string(),
                 stable_id: stable_id.clone(),
+                title: String::new(),
                 host: String::new(),
                 cwd: String::new(),
                 cmd: String::new(),
@@ -236,24 +306,6 @@ pub fn parse_ssh_target(title: &str) -> Option<String> {
     Some(format!("{user}@{host}"))
 }
 
-/// Extract hostname from pane. Uses tmux pane_title or falls back.
-fn extract_hostname(pane: &PaneId) -> Option<String> {
-    tmux::tmux_cmd(&["display-message", "-t", pane.as_str(), "-p", "#{pane_title}"])
-        .ok()
-        .map(|s| {
-            let trimmed = s.trim().to_string();
-            if let Some(at_pos) = trimmed.find('@') {
-                if let Some(colon_pos) = trimmed[at_pos..].find(':') {
-                    trimmed[at_pos + 1..at_pos + colon_pos].to_string()
-                } else {
-                    trimmed[at_pos + 1..].to_string()
-                }
-            } else {
-                trimmed
-            }
-        })
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -264,6 +316,7 @@ mod tests {
             ns: None,
             id: id.into(),
             stable_id: PaneId::parse(id).unwrap(),
+            title: String::new(),
             host: String::new(),
             cwd: String::new(),
             cmd: String::new(),
@@ -300,7 +353,7 @@ mod tests {
 
     #[test]
     fn test_parse_pane_list_basic() {
-        let input = "main:0.0|bash|/home/user|120|40|*|%0\nmain:0.1|vim|/home/user/src|120|40||%1\n";
+        let input = "main:0.0|bash|/home/user|120|40|*|%0|0|0|bash\nmain:0.1|vim|/home/user/src|120|40||%1|0|0|vim\n";
         let panes = parse_pane_list(input);
         assert_eq!(panes.len(), 2);
         assert_eq!(panes[0].coordinate, "main:0.0");
@@ -321,8 +374,7 @@ mod tests {
 
     #[test]
     fn test_parse_pane_list_malformed_lines_skipped() {
-        let input =
-            "main:0.0|bash|/home|120|40|*|%0\nbad line\nmain:0.1|vim|/src|80|24||%1\n";
+        let input = "main:0.0|bash|/home|120|40|*|%0|0|0|bash\nbad line\nmain:0.1|vim|/src|80|24||%1|0|0|vim\n";
         let panes = parse_pane_list(input);
         assert_eq!(panes.len(), 2);
     }
@@ -330,7 +382,7 @@ mod tests {
     #[test]
     fn test_parse_pane_list_dedups_grouped_sessions() {
         // Same %0 appears in two sessions (grouped) — should dedup to one entry
-        let input = "main:0.0|bash|/home|120|40|*|%0\nmain-2:0.0|bash|/home|120|40|*|%0\n";
+        let input = "main:0.0|bash|/home|120|40|*|%0|0|0|bash\nmain-2:0.0|bash|/home|120|40|*|%0|0|0|bash\n";
         let panes = parse_pane_list(input);
         assert_eq!(panes.len(), 1);
         // First-seen coordinate wins
@@ -344,6 +396,63 @@ mod tests {
         let out = super::filter_by_ns(vec![a, b], None, false);
         assert_eq!(out.len(), 1);
         assert_eq!(out[0].name.as_deref(), Some("a"));
+    }
+
+    #[test]
+    fn parse_pane_list_reads_extended_format() {
+        let input = "main:0.0|ssh|/home/user|120|40|*|%0|1|0|deploy@web01: ~/app\n";
+        let panes = parse_pane_list(input);
+        assert_eq!(panes.len(), 1);
+        let p = &panes[0];
+        assert_eq!(p.coordinate, "main:0.0");
+        assert_eq!(p.pane_id, "%0");
+        assert_eq!(p.cmd, "ssh");
+        assert_eq!(p.cwd, "/home/user");
+        assert!(p.active);
+        assert!(p.alternate_on);
+        assert!(!p.pane_in_mode);
+        assert_eq!(p.title, "deploy@web01: ~/app");
+    }
+
+    #[test]
+    fn parse_pane_list_title_containing_pipe_is_preserved() {
+        // Pane titles are arbitrary user text and may contain the `|`
+        // separator itself. Title is the last field, parsed with splitn, so
+        // embedded `|` must stay part of the title rather than shifting the
+        // field count.
+        let input = "main:0.0|bash|/home|120|40||%0|0|0|left | right\n";
+        let panes = parse_pane_list(input);
+        assert_eq!(panes.len(), 1);
+        assert_eq!(panes[0].title, "left | right");
+    }
+
+    #[test]
+    fn parse_pane_list_rejects_short_line() {
+        // Missing the alternate_on/pane_in_mode/title fields entirely.
+        let input = "main:0.0|bash|/home|120|40|*|%0\n";
+        let panes = parse_pane_list(input);
+        assert!(panes.is_empty());
+    }
+
+    #[test]
+    fn host_is_local_hostname_for_non_ssh() {
+        let title = "\u{2733} Execute phase 6 backup plane implementation plan";
+        let host = resolve_host("zsh", title);
+        assert_eq!(host, local_hostname());
+        assert_ne!(host, title);
+    }
+
+    #[test]
+    fn host_is_ssh_target_for_ssh_pane_with_parseable_title() {
+        let host = resolve_host("ssh", "user@host: /path");
+        assert_eq!(host, "user@host");
+        assert_ne!(host, local_hostname());
+    }
+
+    #[test]
+    fn host_is_unknown_for_ssh_pane_with_unparseable_title() {
+        let host = resolve_host("ssh", "just a title with no at-sign");
+        assert_eq!(host, "unknown");
     }
 
     #[test]

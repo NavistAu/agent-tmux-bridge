@@ -101,6 +101,11 @@ pub struct PaneInfo {
     pub ns: Option<String>,
     pub id: String,
     pub stable_id: PaneId,
+    /// Raw `#{pane_title}`. Arbitrary user/application text (e.g. the
+    /// current task description for a Claude Code pane) — not a hostname.
+    pub title: String,
+    /// `user@host` parsed from `title` for an ssh pane, otherwise this
+    /// process's local hostname.
     pub host: String,
     pub cwd: String,
     pub cmd: String,
