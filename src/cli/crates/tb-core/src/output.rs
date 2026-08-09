@@ -1,6 +1,8 @@
 use crate::pane_id::PaneId;
 use crate::render::Format;
+use crate::render::csv_out::CsvPayloadError;
 use serde::Serialize;
+use std::io::Write;
 
 /// Context threaded through rendering: selected format, clamped verbosity
 /// level (0..=3), and whether `--report` spilling is active.
@@ -276,42 +278,154 @@ const BULKY_KEYS: &[&str] = &[
     "before", "after", "diff", "output", "screen", "panes", "matches",
 ];
 
-/// Build the compact summary: drop bulky keys, add the `report` path.
-fn build_summary(mut full: serde_json::Value, report_path: &str) -> serde_json::Value {
-    if let Some(obj) = full.as_object_mut() {
-        for k in BULKY_KEYS {
-            obj.remove(*k);
-        }
-        obj.insert(
-            "report".to_string(),
-            serde_json::Value::String(report_path.to_string()),
-        );
-    }
-    full
+/// Wraps a `Render` response to build the `--report` inline summary: drops
+/// `BULKY_KEYS` scalars, blanks the payload when its `payload_key()` is
+/// itself bulky, and appends a `report` scalar carrying the spill path.
+///
+/// This is the one place bulky-filtering and report-path injection happen.
+/// Doing it as a `Render` adapter — rather than teaching each response's
+/// `Render` impl or each format backend about `--report` — means the
+/// filtering runs identically for every response and every format, and
+/// `Render` impls stay concerned only with their own fields.
+struct ReportSummary<'a, T: Render> {
+    inner: &'a T,
+    report_path: String,
 }
 
-/// Emit a response. Default: pretty JSON to stdout (same as `print_json`).
-/// With `report`: spill the full JSON to a `$TMPDIR/tb-reports/` file and print
-/// only the compact summary (scalars + a `report` path to Grep/Read).
-///
-/// If the spill cannot be written, we DO NOT drop the bulky fields — that would
-/// lose output and hand back a path to a nonexistent file (Codex BLOCKER 5).
-/// Instead we fall back to printing the full JSON inline, with a stderr note.
-pub fn emit<T: Serialize>(response: &T, report: bool) {
-    if !report {
-        print_json(response);
-        return;
+impl<'a, T: Render> Render for ReportSummary<'a, T> {
+    fn scalars(&self, level: u8) -> Vec<(&'static str, Scalar)> {
+        let mut scalars: Vec<_> = self
+            .inner
+            .scalars(level)
+            .into_iter()
+            .filter(|(k, _)| !BULKY_KEYS.contains(k))
+            .collect();
+        scalars.push(("report", Scalar::Str(self.report_path.clone())));
+        scalars
     }
+
+    fn payload(&self, level: u8) -> Payload<'_> {
+        if BULKY_KEYS.contains(&self.inner.payload_key()) {
+            Payload::None
+        } else {
+            self.inner.payload(level)
+        }
+    }
+
+    fn payload_key(&self) -> &'static str {
+        self.inner.payload_key()
+    }
+}
+
+/// Error from `emit_to`. Both variants are user-facing (a bad flag
+/// combination, or a response shape that can't render as CSV) rather than
+/// bugs — `emit` turns whichever occurs into a `print_error` call at the
+/// process boundary.
+#[derive(Debug, thiserror::Error)]
+enum EmitError {
+    /// `--format csv` was combined with `--report`. Rejected unconditionally
+    /// (not just when the payload happens to be bulky): CSV has no scalar
+    /// channel — `csv_out` ignores scalars by design (spec §3) — so there is
+    /// no field to carry the `report` path regardless of which command this
+    /// is. A combination that works for some commands (whichever don't use
+    /// a bulky `payload_key`) and hard-crashes for others (e.g. `list`,
+    /// whose table payload is always bulky) is a worse trap than one that
+    /// never works, so this is checked before any rendering is attempted.
+    #[error(
+        "--report cannot be combined with --format csv: CSV output has no field to carry the report path"
+    )]
+    ReportCsvUnsupported,
+    #[error(transparent)]
+    Csv(#[from] CsvPayloadError),
+}
+
+/// Render `response` through the backend selected by `format`, at `level`,
+/// writing to `out`.
+///
+/// `Format::Csv` is the only backend that can fail: `csv_out` errors when
+/// the response's payload isn't `Payload::Table` (e.g. a scalar-only
+/// response rendered with `--format csv`). The error is propagated rather
+/// than resolved here — resolving it (`print_error`, which exits the
+/// process) would make this function untestable except through a process
+/// boundary, including when called from a test running concurrently with
+/// others in the same test binary.
+fn write_rendered<W: Write>(
+    response: &dyn Render,
+    format: Format,
+    level: u8,
+    out: &mut W,
+) -> Result<(), CsvPayloadError> {
+    match format {
+        Format::Text => {
+            writeln!(out, "{}", crate::render::text::text(response, level)).unwrap();
+        }
+        Format::Json => {
+            writeln!(
+                out,
+                "{}",
+                crate::render::json_out::json_out(response, level)
+            )
+            .unwrap();
+        }
+        Format::Csv => {
+            let s = crate::render::csv_out::csv_out(response, level)?;
+            write!(out, "{s}").unwrap();
+        }
+    }
+    Ok(())
+}
+
+/// Emit a response through `ctx`: no `--report` renders `response` via
+/// `ctx.format` at `ctx.level` and writes it to `out`. With `--report`, the
+/// **full** response (via `Serialize`, not `Render`: `Render` at any level
+/// is a hand-maintained subset, `Serialize` is structurally complete) is
+/// spilled to `$TMPDIR/tb-reports/` first, then the inline summary
+/// (`ctx.format` at `ctx.level`, bulky fields dropped, `report` path added)
+/// is written.
+///
+/// If the spill fails, we do not drop the bulky fields and hand back a path
+/// to a nonexistent file (Codex BLOCKER 5) — we fall back to the full JSON
+/// inline, with a stderr note.
+fn emit_to<T, W>(response: &T, ctx: &OutputCtx, out: &mut W) -> Result<(), EmitError>
+where
+    T: Render + Serialize,
+    W: Write,
+{
+    if ctx.report && ctx.format == Format::Csv {
+        return Err(EmitError::ReportCsvUnsupported);
+    }
+
+    if !ctx.report {
+        write_rendered(response, ctx.format, ctx.level, out)?;
+        return Ok(());
+    }
+
     let full = serde_json::to_value(response).unwrap();
     match crate::report::write_report(&full) {
         Some(path) => {
-            let summary = build_summary(full, &path);
-            println!("{}", serde_json::to_string_pretty(&summary).unwrap());
+            let summary = ReportSummary {
+                inner: response,
+                report_path: path,
+            };
+            write_rendered(&summary, ctx.format, ctx.level, out)?;
         }
         None => {
             eprintln!("tb: --report spill failed; emitting full output inline");
-            println!("{}", serde_json::to_string_pretty(&full).unwrap());
+            writeln!(out, "{}", serde_json::to_string_pretty(&full).unwrap()).unwrap();
         }
+    }
+    Ok(())
+}
+
+/// Emit a response to stdout, dispatched through `ctx`. This is the process
+/// boundary: `emit_to` does the actual dispatch and returns any failure as
+/// `Err`, and this is the one place that turns it into a `print_error` call
+/// (JSON to stderr, exit 1). Keeping the exit here — rather than inside
+/// `write_rendered`/`emit_to` — is what lets those be exercised against an
+/// in-memory buffer in tests instead of killing the test process.
+pub fn emit<T: Render + Serialize>(response: &T, ctx: &OutputCtx) {
+    if let Err(e) = emit_to(response, ctx, &mut std::io::stdout()) {
+        print_error(&e.to_string());
     }
 }
 
@@ -332,31 +446,6 @@ mod tests {
     use super::*;
     use serde::Serialize;
 
-    #[derive(Serialize)]
-    struct Fake {
-        status: String,
-        exit_code: i32,
-        diff: String,
-        before: String,
-    }
-
-    #[test]
-    fn test_build_summary_drops_bulky_keeps_scalars() {
-        let f = Fake {
-            status: "completed".into(),
-            exit_code: 0,
-            diff: "huge".into(),
-            before: "screen".into(),
-        };
-        let full = serde_json::to_value(&f).unwrap();
-        let summary = build_summary(full, "/tmp/tb-reports/x.json");
-        assert_eq!(summary["status"], "completed");
-        assert_eq!(summary["exit_code"], 0);
-        assert_eq!(summary["report"], "/tmp/tb-reports/x.json");
-        assert!(summary.get("diff").is_none(), "bulky diff dropped");
-        assert!(summary.get("before").is_none(), "bulky before dropped");
-    }
-
     struct Minimal;
 
     impl Render for Minimal {
@@ -369,5 +458,122 @@ mod tests {
     fn render_trait_defaults() {
         let m = Minimal;
         assert_eq!(m.payload(0), Payload::None);
+    }
+
+    /// Test double for `emit`/`emit_to`. `status` is always in `scalars`.
+    /// `diff` is a bulky field (it's in `BULKY_KEYS`) always in `scalars`,
+    /// standing in for what `ReportSummary` must drop from the inline
+    /// summary. `secret` only appears in `scalars` at level 3+ (simulating
+    /// a verbose-only field) but, like every field here, is always present
+    /// via `#[derive(Serialize)]` — so it stands in for "a field the full
+    /// response has that a given verbosity level's `Render` wouldn't
+    /// surface".
+    #[derive(Serialize)]
+    struct ReportDouble {
+        status: String,
+        diff: String,
+        secret: String,
+    }
+
+    impl Render for ReportDouble {
+        fn scalars(&self, level: u8) -> Vec<(&'static str, Scalar)> {
+            let mut s = vec![
+                ("status", Scalar::Str(self.status.clone())),
+                ("diff", Scalar::Str(self.diff.clone())),
+            ];
+            if level >= 3 {
+                s.push(("secret", Scalar::Str(self.secret.clone())));
+            }
+            s
+        }
+    }
+
+    #[test]
+    fn emit_report_adds_report_scalar() {
+        let d = ReportDouble {
+            status: "ok".to_string(),
+            diff: "huge diff text".to_string(),
+            secret: "deep-field".to_string(),
+        };
+        let ctx = OutputCtx {
+            format: Format::Json,
+            level: 0,
+            report: true,
+        };
+        let mut buf = Vec::new();
+        emit_to(&d, &ctx, &mut buf).unwrap();
+        let inline: serde_json::Value = serde_json::from_slice(&buf).unwrap();
+
+        let report_path = inline["report"]
+            .as_str()
+            .expect("inline summary should carry a `report` scalar with the spilled path");
+        assert!(
+            std::path::Path::new(report_path).is_file(),
+            "report scalar should point at a real spilled file"
+        );
+        assert_eq!(inline["status"], "ok", "non-bulky scalars stay inline");
+        assert!(
+            inline.get("diff").is_none(),
+            "bulky scalar (`diff`, in BULKY_KEYS) must be dropped from the inline summary"
+        );
+
+        let _ = std::fs::remove_file(report_path);
+    }
+
+    #[test]
+    fn emit_report_spills_full_level_regardless_of_ctx_level() {
+        let d = ReportDouble {
+            status: "ok".to_string(),
+            diff: "huge diff text".to_string(),
+            secret: "deep-field".to_string(),
+        };
+        // level 0: Render::scalars(0) would NOT include "secret", and
+        // ReportSummary drops "diff" from the inline summary regardless of
+        // level. Neither restriction should reach the spilled file.
+        let ctx = OutputCtx {
+            format: Format::Json,
+            level: 0,
+            report: true,
+        };
+        let mut buf = Vec::new();
+        emit_to(&d, &ctx, &mut buf).unwrap();
+        let inline: serde_json::Value = serde_json::from_slice(&buf).unwrap();
+        let report_path = inline["report"].as_str().unwrap().to_string();
+
+        let spilled: serde_json::Value =
+            serde_json::from_str(&std::fs::read_to_string(&report_path).unwrap()).unwrap();
+        assert_eq!(
+            spilled["secret"], "deep-field",
+            "spilled report must contain the full response, not the level-0 Render subset"
+        );
+        assert_eq!(
+            spilled["diff"], "huge diff text",
+            "spilled report must contain bulky fields the inline summary drops"
+        );
+
+        let _ = std::fs::remove_file(&report_path);
+    }
+
+    #[test]
+    fn emit_rejects_report_with_csv_format() {
+        let d = ReportDouble {
+            status: "ok".to_string(),
+            diff: "huge diff text".to_string(),
+            secret: "deep-field".to_string(),
+        };
+        let ctx = OutputCtx {
+            format: Format::Csv,
+            level: 0,
+            report: true,
+        };
+        let mut buf = Vec::new();
+        let err =
+            emit_to(&d, &ctx, &mut buf).expect_err("--report + --format csv must be rejected");
+        let msg = err.to_string();
+        assert!(
+            msg.contains("--report") && msg.contains("csv"),
+            "error should name both flags so the user can see the cause: {msg}"
+        );
+        assert!(buf.is_empty(), "rejected combination should write nothing");
     }
 }
