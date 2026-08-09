@@ -104,6 +104,33 @@ pub trait Render {
     fn extra_bodies(&self, _level: u8) -> Vec<(&'static str, &str)> {
         Vec::new()
     }
+
+    /// Absolute override for `--format text`: when this returns `Some`, the
+    /// bare value is printed with no `key=value` framing and no verbosity
+    /// ladder, at every level. Exists solely for `tb start` (spec §3, §5):
+    /// `HANDLE=$(tb start …)` is the documented way to capture a handle, so
+    /// any second line or `handle=` prefix would silently corrupt it.
+    /// Defaulted to `None` so every other impl needs no change.
+    ///
+    /// This is a description, not a decision: the impl declares its bare
+    /// value without knowing whether it will be used, because `Render` has
+    /// no way to see which format is being rendered. `emit_to` — not the
+    /// text backend — is what actually consults it, since it is also the
+    /// one place that decides whether to spill a `--report` file, and the
+    /// bare-handle exemption must pre-empt that spill too (spec §5: a bare
+    /// handle has no bulky field, so there is nothing to spill).
+    ///
+    /// **This exists for exactly one command and one reason — do not reach
+    /// for it by analogy.** It is a CLI-contract exception (a documented
+    /// shell workflow, `HANDLE=$(tb start …)`, that breaks if stdout ever
+    /// carries a second line), not a property of `StartResponse`'s shape or
+    /// of any other response that happens to have a single "obvious"
+    /// scalar. A future implementor should not override this without an
+    /// equally specific, documented shell-contract reason of their own —
+    /// "my response only has one field" is not that reason.
+    fn bare_text(&self) -> Option<&str> {
+        None
+    }
 }
 
 /// Pane status info, included in every pane-targeting response.
@@ -407,6 +434,24 @@ pub struct ClearResponse {
     pub cleared: Vec<ClearedMark>,
 }
 
+// Status-like field family. `RunResponse`, `StartResponse`, `PollResponse`,
+// and `CancelResponse` each carry a `status` scalar, and the four `Render`
+// impls below treat its visibility differently. The rule connecting them,
+// stated once here rather than reconstructed by reading all four doc
+// comments in the right order:
+//
+// - Gate on value (e.g. `!= "completed"`) when one producer hardcodes a
+//   constant while another reports genuine state — `RunResponse`, because
+//   `run.rs` always sets `"completed"` while `await_cmd.rs` does not.
+// - Leave unconditional when every producer reports genuine state —
+//   `PollResponse`, `CancelResponse`.
+// - Drop entirely when there is only one producer and it is constant —
+//   `StartResponse`.
+//
+// Each impl's doc comment below cites which branch it follows and gives its
+// own producer evidence (file/line, the literal values involved); this
+// block is the one place the shape of the rule itself lives.
+
 /// Response from `tb run`.
 #[derive(Debug, Serialize)]
 pub struct RunResponse {
@@ -435,23 +480,19 @@ pub struct RunResponse {
 /// Level 2 adds `before`/`after` via `extra_bodies`, per spec §1's ladder
 /// and verification criterion 6.
 ///
-/// **`status` is shared by two commands with different contracts, so it
-/// cannot be either always-shown or always-hidden.** On the `tb run` path
-/// (`run.rs`) it is hardcoded to the constant `"completed"`, because that
-/// path calls `print_error` and exits on any failure before building a
-/// `RunResponse` — showing it unconditionally would violate spec
-/// verification criterion 1 (`tb run … "false"` at level 0 returns
-/// `exit_code` and `diff` and *nothing else*). On the `tb await` path
-/// (`await_cmd.rs`) it is `Handle.status`, which `capture.rs` sets to
-/// `"running"`, `"completed"`, `"cancelled"`, or `"pane_dead"` depending on
-/// how the awaited command resolved — genuinely variable, and exactly the
-/// kind of thing a caller needs to branch on. Gating on `!= "completed"`
-/// satisfies both: `tb run` never shows it (always `"completed"`), and
-/// `tb await` shows it exactly when it says something `exit_code` doesn't
-/// already cover (a normal completion is adequately described by
-/// `exit_code` alone). Task 9's `PollResponse`/`CancelResponse` share this
-/// shape and should keep `status` at level 0 unconditionally — they do not
-/// have a "completed and hardcoded" producer the way `RunResponse` does.
+/// **`status` follows the value-gate branch of the status-field family rule
+/// above.** On the `tb run` path (`run.rs`) it is hardcoded to the constant
+/// `"completed"`, because that path calls `print_error` and exits on any
+/// failure before building a `RunResponse` — showing it unconditionally
+/// would violate spec verification criterion 1 (`tb run … "false"` at
+/// level 0 returns `exit_code` and `diff` and *nothing else*). On the `tb
+/// await` path (`await_cmd.rs`) it is `Handle.status`, which `capture.rs`
+/// sets to `"running"`, `"completed"`, `"cancelled"`, or `"pane_dead"`
+/// depending on how the awaited command resolved — genuinely variable, and
+/// exactly the kind of thing a caller needs to branch on. Gating on `!=
+/// "completed"` satisfies both: `tb run` never shows it (always
+/// `"completed"`), and `tb await` shows it exactly when it says something
+/// `exit_code` doesn't already cover.
 ///
 /// `before`/`after` ride `extra_bodies`, not `Payload`: `diff` already
 /// occupies this response's one `Payload` slot at every level (the trait
@@ -515,6 +556,36 @@ pub struct StartResponse {
     pub command: String,
 }
 
+/// Level 0: `handle` only (spec §2) — text format renders this and nothing
+/// else via `bare_text` below, but the JSON/CSV shape follows the same
+/// scalar rule independently of that exemption. No `command` echo (the
+/// caller supplied it, same reasoning as `run`). `status` follows the
+/// drop-entirely branch of the status-field family rule above: `start.rs`
+/// has exactly one producer and it hardcodes `"running"` unconditionally
+/// (there is no failure path — `capture::start_command` errors exit via
+/// `print_error` before a `StartResponse` is ever built), so there is no
+/// second, variable producer to gate against — the field is dropped
+/// outright rather than carrying a `!= "running"` check that could never
+/// fire. Level 3 adds the
+/// same six generic `PaneInfo` columns `read`/`send`/`run` add; no
+/// `name`/`stable_id`, for the same "caller already named this pane" reason.
+impl Render for StartResponse {
+    fn scalars(&self, level: u8) -> Vec<(&'static str, Scalar)> {
+        let mut scalars = vec![("handle", Scalar::Str(self.handle.clone()))];
+        if level >= 3 {
+            extend_pane_metadata(&mut scalars, &self.pane);
+        }
+        scalars
+    }
+
+    /// `tb start`'s absolute text-format exception (spec §3, §5) — see the
+    /// trait doc comment on `bare_text` and `emit_to`, which is what
+    /// actually consults this.
+    fn bare_text(&self) -> Option<&str> {
+        Some(&self.handle)
+    }
+}
+
 /// Response from `tb poll`.
 #[derive(Debug, Serialize)]
 pub struct PollResponse {
@@ -528,6 +599,62 @@ pub struct PollResponse {
     pub elapsed: Option<String>,
 }
 
+/// Level 0: `status`, `stabilized`, `exit_code`, plus the `diff` body when
+/// present, plus `redacted` when nonzero (spec §2, and the same
+/// suppress-when-zero rule §2's notes apply to every response that carries
+/// it, not just `run`'s). No `handle` echo — the caller supplied it to `tb
+/// poll <handle>`, same reasoning as `run`'s dropped `command`.
+/// `pane_current_command` moves to level 1 per spec §2's table row for
+/// `poll`. `elapsed` joins at level 3, the generic "timings" rung — there is
+/// no `pane: PaneInfo` on this response for the usual level-3 metadata
+/// columns to extend, since `poll` never resolves one.
+///
+/// **`status` follows the unconditional branch of the status-field family
+/// rule above.** `capture::poll_handle` (`capture.rs:402`) sets it to
+/// `"running"`, `"completed"`, or `"pane_dead"` depending on genuine,
+/// unpredictable pane state — every producer reports real state, and any
+/// of those three is information a caller polling in a loop needs to see,
+/// so there is no constant-producer case to gate against.
+impl Render for PollResponse {
+    fn scalars(&self, level: u8) -> Vec<(&'static str, Scalar)> {
+        let mut scalars = vec![
+            ("status", Scalar::Str(self.status.clone())),
+            ("stabilized", Scalar::Bool(self.stabilized)),
+            (
+                "exit_code",
+                match self.exit_code {
+                    Some(code) => Scalar::Int(code as i64),
+                    None => Scalar::Null,
+                },
+            ),
+        ];
+        if self.redacted != 0 {
+            scalars.push(("redacted", Scalar::Int(self.redacted as i64)));
+        }
+        if level >= 1 {
+            scalars.push((
+                "pane_current_command",
+                Scalar::Str(self.pane_current_command.clone()),
+            ));
+        }
+        if level >= 3 {
+            scalars.push(("elapsed", opt_cell(&self.elapsed)));
+        }
+        scalars
+    }
+
+    fn payload(&self, _level: u8) -> Payload<'_> {
+        match self.diff.as_deref() {
+            Some(d) => Payload::Body(d),
+            None => Payload::None,
+        }
+    }
+
+    fn payload_key(&self) -> &'static str {
+        "diff"
+    }
+}
+
 /// Response from `tb cancel`.
 #[derive(Debug, Serialize)]
 pub struct CancelResponse {
@@ -537,6 +664,51 @@ pub struct CancelResponse {
     pub diff: Option<String>,
     pub exit_code: Option<i32>,
     pub elapsed: Option<String>,
+}
+
+/// Level 0: `status`, `exit_code`, plus the `diff` body when present (spec
+/// §2). No `handle` echo, same reasoning as `poll`. Level 3 adds `elapsed`
+/// and the same six generic `PaneInfo` columns `read`/`send`/`run` add;
+/// no `name`/`stable_id`, same "caller already named this pane" reason.
+///
+/// **`status` follows the unconditional branch of the status-field family
+/// rule above, for the same reason as `PollResponse`'s.** `capture::
+/// cancel_handle` (`capture.rs:534`) early-returns without touching
+/// `status` when the handle was no longer `"running"` by the time
+/// cancellation ran (already `"completed"` or `"pane_dead"`), so
+/// `CancelResponse.status` is not reliably `"cancelled"` — it genuinely
+/// varies with the race between the cancel request and the command
+/// finishing on its own, and that variation is exactly what a caller
+/// issuing `tb cancel` needs to know.
+impl Render for CancelResponse {
+    fn scalars(&self, level: u8) -> Vec<(&'static str, Scalar)> {
+        let mut scalars = vec![
+            ("status", Scalar::Str(self.status.clone())),
+            (
+                "exit_code",
+                match self.exit_code {
+                    Some(code) => Scalar::Int(code as i64),
+                    None => Scalar::Null,
+                },
+            ),
+        ];
+        if level >= 3 {
+            scalars.push(("elapsed", opt_cell(&self.elapsed)));
+            extend_pane_metadata(&mut scalars, &self.pane);
+        }
+        scalars
+    }
+
+    fn payload(&self, _level: u8) -> Payload<'_> {
+        match self.diff.as_deref() {
+            Some(d) => Payload::Body(d),
+            None => Payload::None,
+        }
+    }
+
+    fn payload_key(&self) -> &'static str {
+        "diff"
+    }
 }
 
 /// Response from `tb probe`.
@@ -690,11 +862,25 @@ fn write_rendered<W: Write>(
 /// If the spill fails, we do not drop the bulky fields and hand back a path
 /// to a nonexistent file (Codex BLOCKER 5) — we fall back to the full JSON
 /// inline, with a stderr note.
+///
+/// This is also where `tb start`'s bare-handle exemption (spec §3, §5) is
+/// enforced: checked first, before the CSV/`--report` combination is even
+/// considered, because it outranks every other rule in these specs
+/// (including a `--report` spill — a bare handle has no bulky field, so
+/// there is nothing to spill, and spilling anyway would create a report
+/// file the inline output never points at).
 fn emit_to<T, W>(response: &T, ctx: &OutputCtx, out: &mut W) -> Result<(), EmitError>
 where
     T: Render + Serialize,
     W: Write,
 {
+    if ctx.format == Format::Text {
+        if let Some(bare) = response.bare_text() {
+            writeln!(out, "{bare}").unwrap();
+            return Ok(());
+        }
+    }
+
     if ctx.report && ctx.format == Format::Csv {
         return Err(EmitError::ReportCsvUnsupported);
     }
@@ -1281,6 +1467,245 @@ mod tests {
         assert_eq!(
             out,
             "exit_code=0\n\nthe diff\n\n--- before ---\npane before the run\n\n--- after ---\npane after the run"
+        );
+    }
+
+    fn sample_start() -> StartResponse {
+        StartResponse {
+            handle: "h-abc123".to_string(),
+            status: "running".to_string(),
+            pane: sample_pane("1"),
+            command: "cargo build".to_string(),
+        }
+    }
+
+    #[test]
+    fn start_level0_json_is_handle_only() {
+        let resp = sample_start();
+        let json = crate::render::json_out::json_out(&resp, 0);
+        let value: serde_json::Value = serde_json::from_str(&json).unwrap();
+        assert_eq!(value["handle"], "h-abc123");
+        assert!(
+            value.get("status").is_none(),
+            "start never echoes its constant status: {value}"
+        );
+        assert!(value.get("pane").is_none(), "no pane at level 0: {value}");
+        assert!(value.get("command").is_none(), "no command echo: {value}");
+    }
+
+    #[test]
+    fn start_level3_json_adds_pane_metadata_not_identity() {
+        let resp = sample_start();
+        let json = crate::render::json_out::json_out(&resp, 3);
+        let value: serde_json::Value = serde_json::from_str(&json).unwrap();
+        assert_eq!(value["title"], "my task title");
+        assert_eq!(value["host"], "dev-host");
+        assert!(
+            value.get("name").is_none() && value.get("stable_id").is_none(),
+            "start never echoes pane identity: {value}"
+        );
+    }
+
+    /// The absolute exception (spec §3/§5): `tb start` in text format is a
+    /// bare handle with no `key=value` framing, at every verbosity level.
+    #[test]
+    fn start_text_format_is_bare_handle_at_every_level() {
+        for level in 0u8..=3 {
+            let resp = sample_start();
+            let ctx = OutputCtx {
+                format: Format::Text,
+                level,
+                report: false,
+            };
+            let mut buf = Vec::new();
+            emit_to(&resp, &ctx, &mut buf).unwrap();
+            assert_eq!(
+                String::from_utf8(buf).unwrap(),
+                "h-abc123\n",
+                "level {level} must render as a bare handle"
+            );
+        }
+    }
+
+    /// `--report` must not break the bare-handle exemption: no `report=`
+    /// line, and (per spec §5) nothing to spill in the first place.
+    #[test]
+    fn start_text_format_bare_handle_survives_report() {
+        let resp = sample_start();
+        let ctx = OutputCtx {
+            format: Format::Text,
+            level: 0,
+            report: true,
+        };
+        let mut buf = Vec::new();
+        emit_to(&resp, &ctx, &mut buf).unwrap();
+        assert_eq!(String::from_utf8(buf).unwrap(), "h-abc123\n");
+    }
+
+    /// Under `--format json`, `start` behaves like every other response —
+    /// the bare-handle exemption is text-only.
+    #[test]
+    fn start_json_format_is_not_bare() {
+        let resp = sample_start();
+        let ctx = OutputCtx {
+            format: Format::Json,
+            level: 0,
+            report: false,
+        };
+        let mut buf = Vec::new();
+        emit_to(&resp, &ctx, &mut buf).unwrap();
+        let value: serde_json::Value =
+            serde_json::from_slice(&buf).expect("json format is not the bare handle");
+        assert_eq!(value["handle"], "h-abc123");
+    }
+
+    fn sample_poll(status: &str, diff: Option<&str>, redacted: u32) -> PollResponse {
+        PollResponse {
+            handle: "h-abc123".to_string(),
+            status: status.to_string(),
+            stabilized: true,
+            diff: diff.map(|s| s.to_string()),
+            exit_code: Some(0),
+            pane_current_command: "cargo".to_string(),
+            redacted,
+            elapsed: Some("0.5s".to_string()),
+        }
+    }
+
+    #[test]
+    fn poll_level0_has_status_stabilized_diff_exit_code() {
+        let resp = sample_poll("completed", Some("some diff"), 0);
+        let json = crate::render::json_out::json_out(&resp, 0);
+        let value: serde_json::Value = serde_json::from_str(&json).unwrap();
+        assert_eq!(value["status"], "completed");
+        assert_eq!(value["stabilized"], serde_json::json!(true));
+        assert!(
+            value["stabilized"].is_boolean(),
+            "stabilized must be a real bool: {value}"
+        );
+        assert_eq!(value["diff"], "some diff");
+        assert_eq!(value["exit_code"], 0);
+        assert!(
+            value.get("handle").is_none(),
+            "no handle echo, caller supplied it: {value}"
+        );
+        assert!(
+            value.get("pane_current_command").is_none(),
+            "pane_current_command moves to level 1: {value}"
+        );
+        assert!(
+            value.get("elapsed").is_none(),
+            "elapsed is level-3 only: {value}"
+        );
+    }
+
+    #[test]
+    fn poll_status_shown_unconditionally_even_when_completed() {
+        // Unlike RunResponse, PollResponse has no producer that hardcodes
+        // "completed" — status is genuine handle state and always shown.
+        let resp = sample_poll("completed", None, 0);
+        let json = crate::render::json_out::json_out(&resp, 0);
+        let value: serde_json::Value = serde_json::from_str(&json).unwrap();
+        assert_eq!(value["status"], "completed");
+    }
+
+    #[test]
+    fn poll_diff_absent_when_none() {
+        let resp = sample_poll("running", None, 0);
+        let json = crate::render::json_out::json_out(&resp, 0);
+        let value: serde_json::Value = serde_json::from_str(&json).unwrap();
+        assert!(
+            value.get("diff").is_none(),
+            "no diff key when handle.diff is None: {value}"
+        );
+    }
+
+    #[test]
+    fn poll_level1_adds_pane_current_command() {
+        let resp = sample_poll("running", None, 0);
+        let json = crate::render::json_out::json_out(&resp, 1);
+        let value: serde_json::Value = serde_json::from_str(&json).unwrap();
+        assert_eq!(value["pane_current_command"], "cargo");
+    }
+
+    #[test]
+    fn poll_level3_adds_elapsed() {
+        let resp = sample_poll("running", None, 0);
+        let json = crate::render::json_out::json_out(&resp, 3);
+        let value: serde_json::Value = serde_json::from_str(&json).unwrap();
+        assert_eq!(value["elapsed"], "0.5s");
+    }
+
+    #[test]
+    fn poll_omits_redacted_when_zero_includes_when_nonzero() {
+        let clean = sample_poll("completed", Some("d"), 0);
+        let json = crate::render::json_out::json_out(&clean, 0);
+        let value: serde_json::Value = serde_json::from_str(&json).unwrap();
+        assert!(value.get("redacted").is_none());
+
+        let dirty = sample_poll("completed", Some("***REDACTED***"), 3);
+        let json = crate::render::json_out::json_out(&dirty, 0);
+        let value: serde_json::Value = serde_json::from_str(&json).unwrap();
+        assert_eq!(value["redacted"], 3);
+    }
+
+    fn sample_cancel(status: &str, diff: Option<&str>) -> CancelResponse {
+        CancelResponse {
+            handle: "h-abc123".to_string(),
+            status: status.to_string(),
+            pane: sample_pane("1"),
+            diff: diff.map(|s| s.to_string()),
+            exit_code: Some(130),
+            elapsed: Some("1.2s".to_string()),
+        }
+    }
+
+    #[test]
+    fn cancel_level0_has_status_diff_exit_code() {
+        let resp = sample_cancel("cancelled", Some("some diff"));
+        let json = crate::render::json_out::json_out(&resp, 0);
+        let value: serde_json::Value = serde_json::from_str(&json).unwrap();
+        assert_eq!(value["status"], "cancelled");
+        assert_eq!(value["diff"], "some diff");
+        assert_eq!(value["exit_code"], 130);
+        assert!(value.get("handle").is_none(), "no handle echo: {value}");
+        assert!(value.get("pane").is_none(), "no pane at level 0: {value}");
+        assert!(
+            value.get("elapsed").is_none(),
+            "elapsed is level-3 only: {value}"
+        );
+    }
+
+    #[test]
+    fn cancel_status_shown_unconditionally_even_when_completed() {
+        // cancel_handle early-returns without overwriting status when the
+        // handle was already "completed"/"pane_dead" — genuinely variable,
+        // so it is never gated the way RunResponse's status is.
+        let resp = sample_cancel("completed", None);
+        let json = crate::render::json_out::json_out(&resp, 0);
+        let value: serde_json::Value = serde_json::from_str(&json).unwrap();
+        assert_eq!(value["status"], "completed");
+    }
+
+    #[test]
+    fn cancel_diff_absent_when_none() {
+        let resp = sample_cancel("cancelled", None);
+        let json = crate::render::json_out::json_out(&resp, 0);
+        let value: serde_json::Value = serde_json::from_str(&json).unwrap();
+        assert!(value.get("diff").is_none());
+    }
+
+    #[test]
+    fn cancel_level3_adds_elapsed_and_pane_metadata_not_identity() {
+        let resp = sample_cancel("cancelled", None);
+        let json = crate::render::json_out::json_out(&resp, 3);
+        let value: serde_json::Value = serde_json::from_str(&json).unwrap();
+        assert_eq!(value["elapsed"], "1.2s");
+        assert_eq!(value["title"], "my task title");
+        assert_eq!(value["host"], "dev-host");
+        assert!(
+            value.get("name").is_none() && value.get("stable_id").is_none(),
+            "cancel never echoes pane identity: {value}"
         );
     }
 }

@@ -28,10 +28,12 @@ pub fn run(handle_id: &str, timeout: u64, plain: bool, verbose: bool, report: bo
                 ns: None,
                 id: handle.pane_id.to_string(),
                 stable_id: handle.pane_id.clone(),
+                title: String::new(),
                 host: "unknown".to_string(),
                 cwd: String::new(),
                 cmd: String::new(),
                 locked: None,
+                kind: tb_core::pane_kind::PaneKind::Unknown,
             });
 
         emit(&RunResponse {
