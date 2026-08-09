@@ -1,0 +1,454 @@
+//! Maps a tmux pane to the Claude Code session running in it, via the
+//! on-disk session registry Claude Code itself maintains.
+//!
+//! **The registry is an undocumented implementation detail.** Its path and
+//! schema are not public API. Every read degrades to "no match" rather than
+//! erroring: a missing directory, an unreadable file, malformed JSON, or a
+//! missing required field must never panic or propagate an error — they
+//! just mean this entry (or the whole scan) contributes nothing.
+//!
+//! Mapping is a flat scan, not a process-tree walk: each registry entry
+//! carries a `tmux` field of the form `<session>:@<window>.<%pane>` — the
+//! session's own record of which pane it occupies (e.g.
+//! `"main:@23.%175"`). Resolving a pane is: scan
+//! `<config_dir>/sessions/*.json`, find the entry whose `tmux` field's
+//! `%N` component equals the target `PaneId`.
+
+use crate::pane_id::PaneId;
+use serde::Deserialize;
+use std::collections::HashMap;
+use std::path::{Path, PathBuf};
+use std::sync::{Mutex, OnceLock};
+
+/// A Claude Code session resolved from the registry.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Session {
+    pub name: String,
+    pub status: Option<String>,
+    pub session_id: String,
+    pub kind: String,
+    pub cwd: String,
+}
+
+/// Registry entry as Claude Code writes it. Only the fields tb needs are
+/// deserialized; live entries also carry `pid`, `startedAt`, `procStart`,
+/// `version`, `peerProtocol`, `entrypoint`, `nameSource`, `updatedAt`,
+/// `statusUpdatedAt`, `messagingSocketPath`, and sometimes `waitingFor` —
+/// none of that is declared here, so it is silently ignored rather than
+/// tracked (no `deny_unknown_fields`).
+#[derive(Debug, Clone, Deserialize)]
+struct RegistryEntry {
+    name: Option<String>,
+    #[serde(rename = "sessionId")]
+    session_id: Option<String>,
+    kind: Option<String>,
+    cwd: Option<String>,
+    /// Open string passthrough — not a closed enum. Observed values include
+    /// `idle`, `shell`, `waiting`; unrecognised values are reported as-is.
+    status: Option<String>,
+    /// `<session>:@<window>.<%pane>`, e.g. `"main:@23.%175"`.
+    tmux: Option<String>,
+}
+
+/// `$CLAUDE_CONFIG_DIR` when set and non-empty, `~/.claude` otherwise.
+/// Never hardcode the home-relative path — call this instead.
+pub fn config_dir() -> PathBuf {
+    config_dir_from(|key| std::env::var(key).ok())
+}
+
+/// `config_dir` with an injectable env lookup, so the fallback logic is
+/// testable without mutating the real process environment.
+fn config_dir_from(get: impl Fn(&str) -> Option<String>) -> PathBuf {
+    if let Some(dir) = get("CLAUDE_CONFIG_DIR") {
+        if !dir.is_empty() {
+            return PathBuf::from(dir);
+        }
+    }
+    let home = get("HOME").unwrap_or_default();
+    PathBuf::from(home).join(".claude")
+}
+
+/// Extract the `%N` pane component from a `tmux` field value of the form
+/// `<session>:@<window>.<%pane>`. Returns `None` if the last `.`-separated
+/// segment doesn't look like a pane id, rather than guessing.
+fn tmux_pane_component(field: &str) -> Option<&str> {
+    let last = field.rsplit('.').next()?;
+    let digits = last.strip_prefix('%')?;
+    if !digits.is_empty() && digits.chars().all(|c| c.is_ascii_digit()) {
+        Some(last)
+    } else {
+        None
+    }
+}
+
+/// Scan `dir` for `*.json` registry entries. Missing directory, unreadable
+/// file, or malformed JSON are all skipped silently — one bad file never
+/// prevents a sibling from being read.
+fn scan(dir: &Path) -> Vec<RegistryEntry> {
+    let mut out = Vec::new();
+    let Ok(read_dir) = std::fs::read_dir(dir) else {
+        return out;
+    };
+    for dir_entry in read_dir.flatten() {
+        let path = dir_entry.path();
+        if path.extension().and_then(|e| e.to_str()) != Some("json") {
+            continue;
+        }
+        let Ok(text) = std::fs::read_to_string(&path) else {
+            continue;
+        };
+        if let Ok(entry) = serde_json::from_str::<RegistryEntry>(&text) {
+            out.push(entry);
+        }
+    }
+    out
+}
+
+/// Directory scans, cached per sessions-dir path for the process lifetime.
+/// A `tb list` over many panes calling `resolve_peer` repeatedly therefore
+/// reads the directory once, not once per pane. Keyed by path (rather than
+/// a single unconditional cache) so tests using distinct fixture
+/// directories don't share stale results.
+static SCAN_CACHE: OnceLock<Mutex<HashMap<PathBuf, Vec<RegistryEntry>>>> = OnceLock::new();
+
+fn cached_scan(dir: &Path) -> Vec<RegistryEntry> {
+    let cache = SCAN_CACHE.get_or_init(|| Mutex::new(HashMap::new()));
+    let mut guard = cache
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    if let Some(entries) = guard.get(dir) {
+        return entries.clone();
+    }
+    let entries = scan(dir);
+    guard.insert(dir.to_path_buf(), entries.clone());
+    entries
+}
+
+/// Find the registry entry whose `tmux` field names `pane`, within
+/// `sessions_dir`. Split out from `resolve_peer` so it can be unit tested
+/// against fixture directories without touching real env vars.
+fn resolve_in_dir(pane: &PaneId, sessions_dir: &Path) -> Option<Session> {
+    let entries = cached_scan(sessions_dir);
+    let target = pane.as_str();
+    for entry in &entries {
+        let Some(tmux_field) = entry.tmux.as_deref() else {
+            continue;
+        };
+        let Some(pane_component) = tmux_pane_component(tmux_field) else {
+            continue;
+        };
+        if pane_component != target {
+            continue;
+        }
+        // This is the entry that claims `pane` — a missing `name` invalidates
+        // the match itself rather than falling through to scan further
+        // entries (duplicate `tmux` claims are not expected).
+        let name = entry.name.clone()?;
+        return Some(Session {
+            name,
+            status: entry.status.clone(),
+            session_id: entry.session_id.clone().unwrap_or_default(),
+            kind: entry.kind.clone().unwrap_or_default(),
+            cwd: entry.cwd.clone().unwrap_or_default(),
+        });
+    }
+    None
+}
+
+/// True when `pane` is the pane tb itself is running in. Split out from
+/// `resolve_peer` so the self-reference check is unit-testable without
+/// mutating the real `$TMUX_PANE` env var.
+fn is_self_pane(pane: &PaneId, tmux_pane_env: Option<&str>) -> bool {
+    tmux_pane_env == Some(pane.as_str())
+}
+
+/// Resolve `pane` to the Claude Code session running in it, or `None` if no
+/// registry entry claims it.
+///
+/// tb is frequently run from inside a Claude session against that same
+/// session's own pane — a session cannot `SendMessage` itself, so that case
+/// must resolve to `None` (classifying the pane `Tui`, not `Agent`) rather
+/// than trapping an agent reading its own screen. Detected by comparing
+/// `pane` against `$TMUX_PANE`, which tmux sets to the *running* pane's own
+/// id in every process it spawns.
+pub fn resolve_peer(pane: &PaneId) -> Option<Session> {
+    let tmux_pane_env = std::env::var("TMUX_PANE").ok();
+    if is_self_pane(pane, tmux_pane_env.as_deref()) {
+        return None;
+    }
+    let sessions_dir = config_dir().join("sessions");
+    resolve_in_dir(pane, &sessions_dir)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::atomic::{AtomicU64, Ordering};
+    use std::time::{SystemTime, UNIX_EPOCH};
+
+    /// Serializes the handful of tests that mutate real process env vars
+    /// (`CLAUDE_CONFIG_DIR`, `TMUX_PANE`), since `std::env::set_var` affects
+    /// the whole process and cargo runs tests on multiple threads.
+    static ENV_LOCK: Mutex<()> = Mutex::new(());
+
+    fn unique_dir(tag: &str) -> PathBuf {
+        static SEQ: AtomicU64 = AtomicU64::new(0);
+        let nanos = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let seq = SEQ.fetch_add(1, Ordering::Relaxed);
+        std::env::temp_dir().join(format!(
+            "tb-session-test-{tag}-{:x}-{:x}-{:x}",
+            std::process::id(),
+            nanos,
+            seq
+        ))
+    }
+
+    fn write_entry(sessions_dir: &Path, filename: &str, contents: &str) {
+        std::fs::create_dir_all(sessions_dir).unwrap();
+        std::fs::write(sessions_dir.join(filename), contents).unwrap();
+    }
+
+    fn pane(s: &str) -> PaneId {
+        PaneId::parse(s).unwrap()
+    }
+
+    // --- resolve_in_dir: the core matching logic, no env vars involved ---
+
+    #[test]
+    fn resolves_well_formed_entry_by_pane_id() {
+        let dir = unique_dir("wellformed");
+        write_entry(
+            &dir,
+            "12345.json",
+            r#"{"name":"pa-91","sessionId":"sid-1","kind":"interactive","cwd":"/home/u/work","status":"idle","tmux":"main:@23.%175"}"#,
+        );
+        let session = resolve_in_dir(&pane("%175"), &dir).expect("should resolve");
+        assert_eq!(session.name, "pa-91");
+        assert_eq!(session.session_id, "sid-1");
+        assert_eq!(session.kind, "interactive");
+        assert_eq!(session.cwd, "/home/u/work");
+        assert_eq!(session.status.as_deref(), Some("idle"));
+    }
+
+    #[test]
+    fn short_pane_does_not_false_match_longer_pane() {
+        let dir = unique_dir("prefix");
+        write_entry(
+            &dir,
+            "99826.json",
+            r#"{"name":"pa-91","sessionId":"sid-1","tmux":"main:@23.%175"}"#,
+        );
+        // %17 must not match an entry recorded against %175.
+        assert!(resolve_in_dir(&pane("%17"), &dir).is_none());
+        // The real pane it was written for still resolves.
+        assert!(resolve_in_dir(&pane("%175"), &dir).is_some());
+    }
+
+    #[test]
+    fn returns_none_for_pane_with_no_entry() {
+        let dir = unique_dir("noentry");
+        write_entry(
+            &dir,
+            "1.json",
+            r#"{"name":"other","sessionId":"sid","tmux":"main:@1.%1"}"#,
+        );
+        assert!(resolve_in_dir(&pane("%999"), &dir).is_none());
+    }
+
+    #[test]
+    fn entry_missing_name_yields_none() {
+        let dir = unique_dir("noname");
+        write_entry(
+            &dir,
+            "2.json",
+            r#"{"sessionId":"sid","tmux":"main:@1.%42"}"#,
+        );
+        assert!(resolve_in_dir(&pane("%42"), &dir).is_none());
+    }
+
+    #[test]
+    fn malformed_json_does_not_block_sibling_entry() {
+        let dir = unique_dir("malformed");
+        write_entry(&dir, "bad.json", "{ this is not json");
+        write_entry(
+            &dir,
+            "good.json",
+            r#"{"name":"sibling","sessionId":"sid","tmux":"main:@1.%7"}"#,
+        );
+        let session = resolve_in_dir(&pane("%7"), &dir).expect("sibling should still resolve");
+        assert_eq!(session.name, "sibling");
+    }
+
+    #[test]
+    fn unrecognised_status_still_resolves_verbatim() {
+        let dir = unique_dir("unkstatus");
+        write_entry(
+            &dir,
+            "3.json",
+            r#"{"name":"n","sessionId":"sid","status":"something-new","tmux":"main:@1.%9"}"#,
+        );
+        let session = resolve_in_dir(&pane("%9"), &dir).unwrap();
+        assert_eq!(session.status.as_deref(), Some("something-new"));
+    }
+
+    #[test]
+    fn null_status_resolves_with_none() {
+        let dir = unique_dir("nullstatus");
+        write_entry(
+            &dir,
+            "4.json",
+            r#"{"name":"n","sessionId":"sid","status":null,"tmux":"main:@1.%10"}"#,
+        );
+        let session = resolve_in_dir(&pane("%10"), &dir).unwrap();
+        assert_eq!(session.status, None);
+    }
+
+    #[test]
+    fn absent_status_resolves_with_none() {
+        let dir = unique_dir("absentstatus");
+        write_entry(
+            &dir,
+            "5.json",
+            r#"{"name":"n","sessionId":"sid","tmux":"main:@1.%11"}"#,
+        );
+        let session = resolve_in_dir(&pane("%11"), &dir).unwrap();
+        assert_eq!(session.status, None);
+    }
+
+    #[test]
+    fn missing_sessions_dir_yields_none_without_error() {
+        let dir = unique_dir("missingdir"); // never created
+        assert!(resolve_in_dir(&pane("%1"), &dir).is_none());
+    }
+
+    #[test]
+    fn bg_kind_resolves_like_interactive() {
+        let dir = unique_dir("bgkind");
+        write_entry(
+            &dir,
+            "6.json",
+            r#"{"name":"n","sessionId":"sid","kind":"bg","tmux":"main:@1.%12"}"#,
+        );
+        let session = resolve_in_dir(&pane("%12"), &dir).unwrap();
+        assert_eq!(session.kind, "bg");
+    }
+
+    // --- config_dir: env fallback logic, injectable so no real env mutation is needed ---
+
+    #[test]
+    fn config_dir_honours_env_var_over_home() {
+        let got = config_dir_from(|key| match key {
+            "CLAUDE_CONFIG_DIR" => Some("/fixture/config".to_string()),
+            "HOME" => Some("/home/someone".to_string()),
+            _ => None,
+        });
+        assert_eq!(got, PathBuf::from("/fixture/config"));
+    }
+
+    #[test]
+    fn config_dir_falls_back_to_home_dot_claude() {
+        let got = config_dir_from(|key| match key {
+            "HOME" => Some("/home/someone".to_string()),
+            _ => None,
+        });
+        assert_eq!(got, PathBuf::from("/home/someone/.claude"));
+    }
+
+    #[test]
+    fn config_dir_ignores_empty_env_var() {
+        let got = config_dir_from(|key| match key {
+            "CLAUDE_CONFIG_DIR" => Some(String::new()),
+            "HOME" => Some("/home/someone".to_string()),
+            _ => None,
+        });
+        assert_eq!(got, PathBuf::from("/home/someone/.claude"));
+    }
+
+    // --- self-reference: unit-tested directly, no env mutation needed ---
+
+    #[test]
+    fn self_pane_matches_tmux_pane_env() {
+        assert!(is_self_pane(&pane("%42"), Some("%42")));
+    }
+
+    #[test]
+    fn self_pane_does_not_match_different_pane() {
+        assert!(!is_self_pane(&pane("%42"), Some("%43")));
+    }
+
+    #[test]
+    fn self_pane_does_not_match_absent_env() {
+        assert!(!is_self_pane(&pane("%42"), None));
+    }
+
+    // --- resolve_peer: end-to-end through the public API, real env vars ---
+
+    #[test]
+    fn resolve_peer_end_to_end_resolves_and_honours_config_dir_env() {
+        let _guard = ENV_LOCK.lock().unwrap_or_else(|p| p.into_inner());
+        let dir = unique_dir("e2e");
+        write_entry(
+            &dir.join("sessions"),
+            "7.json",
+            r#"{"name":"e2e-session","sessionId":"sid","tmux":"main:@1.%55"}"#,
+        );
+        let prior_config = std::env::var("CLAUDE_CONFIG_DIR").ok();
+        let prior_tmux_pane = std::env::var("TMUX_PANE").ok();
+        unsafe {
+            std::env::set_var("CLAUDE_CONFIG_DIR", &dir);
+            std::env::remove_var("TMUX_PANE");
+        }
+
+        let result = resolve_peer(&pane("%55"));
+
+        unsafe {
+            match &prior_config {
+                Some(v) => std::env::set_var("CLAUDE_CONFIG_DIR", v),
+                None => std::env::remove_var("CLAUDE_CONFIG_DIR"),
+            }
+            match &prior_tmux_pane {
+                Some(v) => std::env::set_var("TMUX_PANE", v),
+                None => std::env::remove_var("TMUX_PANE"),
+            }
+        }
+
+        assert_eq!(result.map(|s| s.name), Some("e2e-session".to_string()));
+    }
+
+    #[test]
+    fn resolve_peer_returns_none_for_self_reference() {
+        let _guard = ENV_LOCK.lock().unwrap_or_else(|p| p.into_inner());
+        let dir = unique_dir("selfref");
+        write_entry(
+            &dir.join("sessions"),
+            "8.json",
+            r#"{"name":"me","sessionId":"sid","tmux":"main:@1.%66"}"#,
+        );
+        let prior_config = std::env::var("CLAUDE_CONFIG_DIR").ok();
+        let prior_tmux_pane = std::env::var("TMUX_PANE").ok();
+        unsafe {
+            std::env::set_var("CLAUDE_CONFIG_DIR", &dir);
+            std::env::set_var("TMUX_PANE", "%66");
+        }
+
+        // Without the self-reference check this would resolve — the entry is
+        // well-formed and matches. It must not, because %66 is "our own" pane.
+        let result = resolve_peer(&pane("%66"));
+
+        unsafe {
+            match &prior_config {
+                Some(v) => std::env::set_var("CLAUDE_CONFIG_DIR", v),
+                None => std::env::remove_var("CLAUDE_CONFIG_DIR"),
+            }
+            match &prior_tmux_pane {
+                Some(v) => std::env::set_var("TMUX_PANE", v),
+                None => std::env::remove_var("TMUX_PANE"),
+            }
+        }
+
+        assert!(result.is_none());
+    }
+}
