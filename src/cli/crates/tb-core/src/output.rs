@@ -14,14 +14,21 @@ pub struct OutputCtx {
 }
 
 /// A typed scalar value. JSON is built from this same description, so
-/// scalars keep their native type (number, bool, null) across all three
-/// backends instead of being pre-stringified.
+/// scalars keep their native type (number, bool, null, array-of-strings)
+/// across all three backends instead of being pre-stringified.
+///
+/// `List` exists so a `Vec<String>` field (e.g. `StatusResponse.
+/// secrets_available`) can reach `json_out` as a real JSON array rather than
+/// a comma-joined string — the same lossy-stringification `Scalar` itself
+/// exists to prevent one level up, and `Table`'s `Vec<Vec<Scalar>>` cells
+/// exist to prevent one level down.
 #[derive(Debug, Clone, PartialEq)]
 pub enum Scalar {
     Str(String),
     Int(i64),
     Bool(bool),
     Null,
+    List(Vec<String>),
 }
 
 /// A tabular payload: header row plus data rows.
@@ -300,12 +307,64 @@ impl Render for ReadResponse {
 #[derive(Debug, Serialize)]
 pub struct StatusResponse {
     pub pane: PaneInfo,
-    pub screen: String,
     pub kind: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub ssh_target: Option<String>,
     pub vault_running: bool,
     pub secrets_available: Vec<String>,
+}
+
+/// Level 0: `kind`, `host`, `cwd`, `ssh_target`, `vault_running` (spec §2).
+/// `host`/`cwd` are level-0 scalars here, not gated to level 3 like every
+/// other pane-targeting response's `PaneInfo` fields — `status`'s whole
+/// purpose is reporting pane metadata, so hiding it behind `-vvv` would
+/// defeat the command (see `pane_metadata_headers`'s doc comment and this
+/// struct's own field list). `ssh_target` goes through `opt_cell`, the same
+/// choice `PaneInfo`'s own optional fields and `PollResponse`/
+/// `CancelResponse`'s `elapsed` make: the key is always present, rendering
+/// `Scalar::Null` when there is no ssh target, so text/JSON never gain or
+/// lose a key depending on pane kind.
+///
+/// Level 1 adds `secrets_available` as `Scalar::List` — a real JSON array,
+/// not a comma-joined `Scalar::Str`: this field was already a `Vec<String>`
+/// / JSON array before `Render` existed, and collapsing it to a string would
+/// silently change `tb status`'s JSON contract. Text/CSV, which have no
+/// array type, render the same `List` as a comma-joined cell (see
+/// `render::text`/`render::csv_out`). An empty vec renders as `[]` in JSON
+/// and `""` in text/CSV — both are `vault_running: false`'s natural
+/// counterpart, the only state that produces it (see `status.rs`).
+///
+/// Level 3 adds the remaining generic `PaneInfo` columns — `title`, `cmd`,
+/// `ns`, `locked`, `id` — but not via `extend_pane_metadata`: that helper
+/// also emits `host`, which is already a level-0 scalar on this response, so
+/// calling it as-is would insert a duplicate `host` key (a debug-time panic
+/// in `json_out`, a repeated line in text). The five fields are pushed
+/// directly instead. No `name`/`stable_id` even at level 3 — the caller
+/// already named this pane in the command, same reasoning as `read`/`send`.
+impl Render for StatusResponse {
+    fn scalars(&self, level: u8) -> Vec<(&'static str, Scalar)> {
+        let mut scalars = vec![
+            ("kind", Scalar::Str(self.kind.clone())),
+            ("host", Scalar::Str(self.pane.host.clone())),
+            ("cwd", Scalar::Str(self.pane.cwd.clone())),
+            ("ssh_target", opt_cell(&self.ssh_target)),
+            ("vault_running", Scalar::Bool(self.vault_running)),
+        ];
+        if level >= 1 {
+            scalars.push((
+                "secrets_available",
+                Scalar::List(self.secrets_available.clone()),
+            ));
+        }
+        if level >= 3 {
+            scalars.push(("title", Scalar::Str(self.pane.title.clone())));
+            scalars.push(("cmd", Scalar::Str(self.pane.cmd.clone())));
+            scalars.push(("ns", opt_cell(&self.pane.ns)));
+            scalars.push(("locked", opt_cell(&self.pane.locked)));
+            scalars.push(("id", Scalar::Str(self.pane.id.clone())));
+        }
+        scalars
+    }
 }
 
 /// Response from `tb find`.
@@ -750,9 +809,7 @@ pub fn print_json<T: Serialize>(response: &T) {
 /// spilled report file. Everything else (status, exit_code, handle, pane,
 /// elapsed, redacted, …) stays inline so the caller can branch without opening
 /// the file.
-const BULKY_KEYS: &[&str] = &[
-    "before", "after", "diff", "output", "screen", "panes", "matches",
-];
+const BULKY_KEYS: &[&str] = &["before", "after", "diff", "output", "panes", "matches"];
 
 /// Wraps a `Render` response to build the `--report` inline summary: drops
 /// `BULKY_KEYS` scalars, blanks the payload when its `payload_key()` is
@@ -1706,6 +1763,120 @@ mod tests {
         assert!(
             value.get("name").is_none() && value.get("stable_id").is_none(),
             "cancel never echoes pane identity: {value}"
+        );
+    }
+
+    fn sample_status(
+        ssh_target: Option<&str>,
+        secrets: &[&str],
+        vault_running: bool,
+    ) -> StatusResponse {
+        StatusResponse {
+            pane: sample_pane("1"),
+            kind: "shell".to_string(),
+            ssh_target: ssh_target.map(|s| s.to_string()),
+            vault_running,
+            secrets_available: secrets.iter().map(|s| s.to_string()).collect(),
+        }
+    }
+
+    #[test]
+    fn status_has_no_screen_field_at_any_level() {
+        let resp = sample_status(None, &["vault-token"], true);
+        for level in 0..=3 {
+            let json = crate::render::json_out::json_out(&resp, level);
+            let value: serde_json::Value = serde_json::from_str(&json).unwrap();
+            assert!(
+                value.get("screen").is_none(),
+                "status must never carry a screen field, level {level}: {value}"
+            );
+            let text = crate::render::text::text(&resp, level);
+            assert!(
+                !text.lines().any(|l| l.starts_with("screen=")),
+                "status text must never carry a screen= line, level {level}: {text}"
+            );
+        }
+    }
+
+    #[test]
+    fn status_level0_has_vault_running_not_secrets() {
+        let resp = sample_status(None, &["vault-token"], true);
+        let json = crate::render::json_out::json_out(&resp, 0);
+        let value: serde_json::Value = serde_json::from_str(&json).unwrap();
+        assert_eq!(value["vault_running"], true);
+        assert!(
+            value["vault_running"].is_boolean(),
+            "vault_running must render as a JSON boolean, not a string: {value}"
+        );
+        assert!(
+            value.get("secrets_available").is_none(),
+            "secrets_available is level-1, must be absent at level 0: {value}"
+        );
+        assert_eq!(value["kind"], "shell");
+        assert_eq!(value["host"], "dev-host");
+        assert_eq!(value["cwd"], "/home/user/work");
+    }
+
+    #[test]
+    fn status_level1_adds_secrets_available() {
+        let resp = sample_status(None, &["vault-token", "ssh-key"], true);
+        let json = crate::render::json_out::json_out(&resp, 1);
+        let value: serde_json::Value = serde_json::from_str(&json).unwrap();
+        assert!(value.get("secrets_available").is_some());
+    }
+
+    #[test]
+    fn status_secrets_available_is_json_array_not_string() {
+        let resp = sample_status(None, &["vault-token", "ssh-key"], true);
+        let json = crate::render::json_out::json_out(&resp, 1);
+        let value: serde_json::Value = serde_json::from_str(&json).unwrap();
+        let arr = value["secrets_available"]
+            .as_array()
+            .expect("secrets_available must be a real JSON array, not a comma-joined string");
+        assert_eq!(
+            arr,
+            &vec![
+                serde_json::Value::String("vault-token".to_string()),
+                serde_json::Value::String("ssh-key".to_string()),
+            ]
+        );
+    }
+
+    #[test]
+    fn status_secrets_available_empty_is_empty_array_not_null_or_string() {
+        let resp = sample_status(None, &[], false);
+        let json = crate::render::json_out::json_out(&resp, 1);
+        let value: serde_json::Value = serde_json::from_str(&json).unwrap();
+        assert_eq!(value["secrets_available"], serde_json::json!([]));
+    }
+
+    #[test]
+    fn status_ssh_target_absent_renders_null_not_omitted() {
+        let resp = sample_status(None, &[], false);
+        let json = crate::render::json_out::json_out(&resp, 0);
+        let value: serde_json::Value = serde_json::from_str(&json).unwrap();
+        assert!(
+            value.get("ssh_target").is_some_and(|v| v.is_null()),
+            "absent ssh_target must be a present null key, not an omitted one: {value}"
+        );
+    }
+
+    #[test]
+    fn status_level3_adds_pane_metadata_without_duplicate_host() {
+        let resp = sample_status(Some("user@host"), &[], true);
+        // json_out debug_asserts on any duplicate scalar key; a naive
+        // extend_pane_metadata call here would collide on `host`, which is
+        // already a level-0 scalar. This test would panic on that collision
+        // in addition to checking the values below.
+        let json = crate::render::json_out::json_out(&resp, 3);
+        let value: serde_json::Value = serde_json::from_str(&json).unwrap();
+        assert_eq!(value["title"], "my task title");
+        assert_eq!(value["cmd"], "zsh");
+        assert_eq!(value["host"], "dev-host");
+        assert_eq!(value["ssh_target"], "user@host");
+        assert!(
+            value.get("name").is_none() && value.get("stable_id").is_none(),
+            "status never echoes pane identity: {value}"
         );
     }
 }

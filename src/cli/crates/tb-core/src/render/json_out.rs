@@ -3,8 +3,8 @@ use serde_json::{Map, Value};
 
 /// Render a response as compact JSON (`Value::to_string`, never pretty).
 /// Scalars become object fields with their native JSON type preserved —
-/// `Scalar::Int` -> number, `Bool` -> boolean, `Null` -> null, never a
-/// quoted string. `Payload::Body` nests as a string under
+/// `Scalar::Int` -> number, `Bool` -> boolean, `Null` -> null, `List` ->
+/// array of strings, never a quoted string. `Payload::Body` nests as a string under
 /// `Render::payload_key()`; `Payload::Table` nests under the same key as an
 /// array of objects keyed by header (see `table_to_value` for how a ragged
 /// table is handled). Each `Render::extra_bodies` entry becomes its own
@@ -72,6 +72,7 @@ fn scalar_to_value(scalar: Scalar) -> Value {
         Scalar::Int(i) => Value::Number(i.into()),
         Scalar::Bool(b) => Value::Bool(b),
         Scalar::Null => Value::Null,
+        Scalar::List(items) => Value::Array(items.into_iter().map(Value::String).collect()),
     }
 }
 

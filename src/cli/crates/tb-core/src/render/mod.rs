@@ -114,6 +114,42 @@ mod tests {
     }
 
     #[test]
+    fn text_renders_list_scalar_comma_joined() {
+        let r = FakeRender {
+            scalars: vec![(
+                "secrets_available",
+                Scalar::List(vec!["vault-token".to_string(), "ssh-key".to_string()]),
+            )],
+            body: None,
+            table: None,
+            payload_key: None,
+        };
+        let out = text::text(&r, 0);
+        assert_eq!(out, "secrets_available=vault-token,ssh-key\n");
+    }
+
+    #[test]
+    fn csv_quotes_list_scalar_cell_containing_comma() {
+        let r = FakeRender {
+            scalars: vec![],
+            body: None,
+            table: Some(Table::new(
+                vec!["secrets_available"],
+                vec![vec![Scalar::List(vec![
+                    "vault-token".to_string(),
+                    "ssh-key".to_string(),
+                ])]],
+            )),
+            payload_key: None,
+        };
+        let out = csv_out::csv_out(&r, 0).expect("table payload renders as csv");
+
+        let mut reader = csv::Reader::from_reader(out.as_bytes());
+        let record = reader.records().next().unwrap().unwrap();
+        assert_eq!(&record[0], "vault-token,ssh-key");
+    }
+
+    #[test]
     fn csv_quotes_embedded_comma_quote_newline() {
         let cwd = "a,b\nc\"d".to_string();
         let r = FakeRender {

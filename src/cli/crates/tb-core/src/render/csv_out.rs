@@ -65,11 +65,15 @@ pub fn csv_out(response: &dyn Render, level: u8) -> Result<String, CsvPayloadErr
 /// CSV's only spelling for absent, matching `Table`'s doc on why cells are
 /// typed `Scalar` in the first place rather than pre-stringified. `Int` and
 /// `Bool` go through `Display`, same as the text backend's scalar handling.
+/// `List` comma-joins its items into the cell, same as the text backend;
+/// `write_record` below quotes the resulting cell for us if it contains a
+/// comma, the same way it already quotes any other cell that does.
 fn scalar_to_cell(s: &Scalar) -> String {
     match s {
         Scalar::Str(s) => s.clone(),
         Scalar::Int(i) => i.to_string(),
         Scalar::Bool(b) => b.to_string(),
         Scalar::Null => String::new(),
+        Scalar::List(items) => items.join(","),
     }
 }

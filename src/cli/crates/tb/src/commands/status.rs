@@ -50,7 +50,6 @@ pub fn run(target: &str, force: bool, plain: bool, report: bool) {
     } else {
         emit(&StatusResponse {
             pane: info,
-            screen: "normal".to_string(),
             kind: kind_str,
             ssh_target,
             vault_running,

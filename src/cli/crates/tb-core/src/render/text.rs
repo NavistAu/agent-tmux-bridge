@@ -42,11 +42,14 @@ pub fn text(response: &dyn Render, level: u8) -> String {
 
 /// `Int` and `Bool` go through `Display`; `Null` renders as the literal
 /// `null` since text has no other way to represent the absence of a value.
+/// `List` comma-joins its items, no space — text has no array type, and a
+/// `key=value` line needs a single token per line.
 fn scalar_to_string(value: &Scalar) -> String {
     match value {
         Scalar::Str(s) => s.clone(),
         Scalar::Int(i) => i.to_string(),
         Scalar::Bool(b) => b.to_string(),
         Scalar::Null => "null".to_string(),
+        Scalar::List(items) => items.join(","),
     }
 }
