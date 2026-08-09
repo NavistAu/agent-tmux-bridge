@@ -1,4 +1,4 @@
-use crate::output::{Payload, Render};
+use crate::output::{Payload, Render, Scalar};
 
 /// Error rendering a response as CSV.
 /// Local to this backend, following the `ParseFormatError` pattern in
@@ -39,7 +39,8 @@ pub fn csv_out(response: &dyn Render, level: u8) -> Result<String, CsvPayloadErr
         .write_record(table.headers.iter().copied())
         .expect("csv header write cannot fail: first record, in-memory buffer");
     for row in &table.rows {
-        writer.write_record(row).map_err(|e| match e.kind() {
+        let cells: Vec<String> = row.iter().map(scalar_to_cell).collect();
+        writer.write_record(&cells).map_err(|e| match e.kind() {
             csv::ErrorKind::UnequalLengths {
                 expected_len, len, ..
             } => CsvPayloadError::RaggedRow {
@@ -56,4 +57,17 @@ pub fn csv_out(response: &dyn Render, level: u8) -> Result<String, CsvPayloadErr
         .into_inner()
         .expect("flushing an in-memory buffer cannot fail");
     Ok(String::from_utf8(bytes).expect("csv writer only emits valid UTF-8 from String inputs"))
+}
+
+/// Renders a table `Scalar` cell as CSV. `Null` becomes the empty string —
+/// CSV's only spelling for absent, matching `Table`'s doc on why cells are
+/// typed `Scalar` in the first place rather than pre-stringified. `Int` and
+/// `Bool` go through `Display`, same as the text backend's scalar handling.
+fn scalar_to_cell(s: &Scalar) -> String {
+    match s {
+        Scalar::Str(s) => s.clone(),
+        Scalar::Int(i) => i.to_string(),
+        Scalar::Bool(b) => b.to_string(),
+        Scalar::Null => String::new(),
+    }
 }

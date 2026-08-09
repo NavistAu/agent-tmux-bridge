@@ -13,6 +13,22 @@ pub enum PaneKind {
     Unknown,
 }
 
+impl PaneKind {
+    /// Lowercase string form, matching this type's
+    /// `serde(rename_all = "lowercase")` JSON representation. `Table` cells
+    /// (`output.rs`) are plain `String`s, so rendering `PaneKind` into one
+    /// goes through this rather than round-tripping via `serde_json`.
+    pub fn as_str(&self) -> &'static str {
+        match self {
+            PaneKind::Shell => "shell",
+            PaneKind::Ssh => "ssh",
+            PaneKind::Repl => "repl",
+            PaneKind::Tui => "tui",
+            PaneKind::Unknown => "unknown",
+        }
+    }
+}
+
 const SHELLS: &[&str] = &["zsh", "bash", "sh", "dash", "fish", "ksh"];
 const SSH_CMDS: &[&str] = &["ssh", "mosh", "mosh-client", "sshd", "autossh"];
 const REPLS: &[&str] = &[
@@ -125,6 +141,20 @@ mod tests {
     fn unknown_for_wrappers() {
         assert_eq!(classify("sudo", false, false), PaneKind::Unknown);
         assert_eq!(classify("script", false, false), PaneKind::Unknown);
+    }
+
+    #[test]
+    fn as_str_matches_serde_rename() {
+        for k in [
+            PaneKind::Shell,
+            PaneKind::Ssh,
+            PaneKind::Repl,
+            PaneKind::Tui,
+            PaneKind::Unknown,
+        ] {
+            let json = serde_json::to_value(k).unwrap();
+            assert_eq!(json, serde_json::Value::String(k.as_str().to_string()));
+        }
     }
 
     #[test]

@@ -119,7 +119,10 @@ mod tests {
         let r = FakeRender {
             scalars: vec![],
             body: None,
-            table: Some(Table::new(vec!["cwd"], vec![vec![cwd.clone()]])),
+            table: Some(Table::new(
+                vec!["cwd"],
+                vec![vec![Scalar::Str(cwd.clone())]],
+            )),
             payload_key: None,
         };
         let out = csv_out::csv_out(&r, 0).expect("table payload renders as csv");
@@ -215,8 +218,14 @@ mod tests {
             table: Some(Table::new(
                 vec!["name", "stable_id"],
                 vec![
-                    vec!["alpha".to_string(), "%1".to_string()],
-                    vec!["beta".to_string(), "%2".to_string()],
+                    vec![
+                        Scalar::Str("alpha".to_string()),
+                        Scalar::Str("%1".to_string()),
+                    ],
+                    vec![
+                        Scalar::Str("beta".to_string()),
+                        Scalar::Str("%2".to_string()),
+                    ],
                 ],
             )),
             payload_key: Some("panes"),
@@ -256,7 +265,10 @@ mod tests {
             if level == 0 {
                 Payload::None
             } else {
-                Payload::Table(Table::new(vec!["cwd"], vec![vec!["/tmp".to_string()]]))
+                Payload::Table(Table::new(
+                    vec!["cwd"],
+                    vec![vec![Scalar::Str("/tmp".to_string())]],
+                ))
             }
         }
     }

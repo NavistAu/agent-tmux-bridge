@@ -1,4 +1,5 @@
 use crate::pane_id::PaneId;
+use crate::pane_kind::PaneKind;
 use crate::render::Format;
 use crate::render::csv_out::CsvPayloadError;
 use serde::Serialize;
@@ -25,18 +26,23 @@ pub enum Scalar {
 
 /// A tabular payload: header row plus data rows.
 ///
+/// Cells are `Scalar`, not `String`: a cell that is genuinely absent (e.g.
+/// an unregistered pane's `name`) must reach `json_out` as a real JSON
+/// `null`, not the string `""` — the same reason `Scalar` exists at the
+/// top-level scalar layer, recurring one layer down.
+///
 /// Every row must have exactly `headers.len()` cells — the CSV backend
 /// would otherwise emit ragged output silently.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Table {
     pub headers: Vec<&'static str>,
-    pub rows: Vec<Vec<String>>,
+    pub rows: Vec<Vec<Scalar>>,
 }
 
 impl Table {
     /// Build a `Table`, asserting (debug builds only) that every row has
     /// exactly `headers.len()` cells.
-    pub fn new(headers: Vec<&'static str>, rows: Vec<Vec<String>>) -> Self {
+    pub fn new(headers: Vec<&'static str>, rows: Vec<Vec<Scalar>>) -> Self {
         let table = Table { headers, rows };
         debug_assert!(
             table.rows.iter().all(|r| r.len() == table.headers.len()),
@@ -110,12 +116,95 @@ pub struct PaneInfo {
     pub cwd: String,
     pub cmd: String,
     pub locked: Option<String>,
+    /// Classified from `cmd` / `alternate_on` / `pane_in_mode` (see
+    /// `pane_kind::classify`). Computed for every `PaneInfo` built from a
+    /// real `list-panes` row; `Unknown` for fallback/minimal `PaneInfo`s
+    /// built without those flags (e.g. `resolve_target`'s force fallback).
+    pub kind: PaneKind,
+}
+
+/// Renders an `Option<String>` `PaneInfo` field (`name`, `ns`, `locked`) as a
+/// table cell. `None` becomes `Scalar::Null`, not a stringified sentinel:
+/// `Table` cells are typed `Scalar` precisely so each backend can render
+/// absence as its own idiom — a real JSON `null` via `json_out`, and CSV's
+/// only spelling for absent (an empty cell) via `csv_out` — rather than both
+/// backends reinterpreting a pre-flattened string. None of these fields ever
+/// legitimately hold `""` as real data (an unregistered pane has no name at
+/// all, an unlocked pane has no lock reason, an unnamespaced pane has no ns
+/// label), so there is no ambiguity to resolve on the way in.
+fn opt_cell(v: &Option<String>) -> Scalar {
+    match v {
+        Some(s) => Scalar::Str(s.clone()),
+        None => Scalar::Null,
+    }
+}
+
+/// The six `PaneInfo` fields that become level-3 table columns wherever a
+/// response's payload rides on `PaneInfo` — today `list` and `find`, and
+/// (spec §4) nearly every other pane-targeting response once Tasks 8-10 add
+/// their `Render` impls. Pairing `pane_metadata_headers` with
+/// `pane_metadata_row` keeps column order and field selection identical at
+/// every call site by construction, instead of each impl hand-typing the
+/// same six names and expressions.
+fn pane_metadata_headers() -> [&'static str; 6] {
+    ["title", "host", "cmd", "ns", "locked", "id"]
+}
+
+fn pane_metadata_row(p: &PaneInfo) -> [Scalar; 6] {
+    [
+        Scalar::Str(p.title.clone()),
+        Scalar::Str(p.host.clone()),
+        Scalar::Str(p.cmd.clone()),
+        opt_cell(&p.ns),
+        opt_cell(&p.locked),
+        Scalar::Str(p.id.clone()),
+    ]
 }
 
 /// Response from `tb list`.
 #[derive(Debug, Serialize)]
 pub struct ListResponse {
     pub panes: Vec<PaneInfo>,
+}
+
+/// Level 0: `name`, `stable_id`, `kind`, `cwd` (spec §2). Level 3 adds the
+/// rest of `PaneInfo` — `title`, `host`, `cmd`, `ns`, `locked`, `id` — per
+/// the generic "PaneInfo rides on a response" rule (spec §2). Levels 1/2 add
+/// nothing: `list` has no per-pane screen or before/after capture for those
+/// rungs to surface.
+impl Render for ListResponse {
+    fn scalars(&self, _level: u8) -> Vec<(&'static str, Scalar)> {
+        vec![]
+    }
+
+    fn payload(&self, level: u8) -> Payload<'_> {
+        let verbose = level >= 3;
+        let mut headers = vec!["name", "stable_id", "kind", "cwd"];
+        if verbose {
+            headers.extend(pane_metadata_headers());
+        }
+        let rows = self
+            .panes
+            .iter()
+            .map(|p| {
+                let mut row = vec![
+                    opt_cell(&p.name),
+                    Scalar::Str(p.stable_id.to_string()),
+                    Scalar::Str(p.kind.as_str().to_string()),
+                    Scalar::Str(p.cwd.clone()),
+                ];
+                if verbose {
+                    row.extend(pane_metadata_row(p));
+                }
+                row
+            })
+            .collect();
+        Payload::Table(Table::new(headers, rows))
+    }
+
+    fn payload_key(&self) -> &'static str {
+        "panes"
+    }
 }
 
 /// Response from `tb read`.
@@ -148,6 +237,46 @@ pub struct FindResponse {
 pub struct FindMatch {
     pub pane: PaneInfo,
     pub matched_line: String,
+}
+
+/// Level 0: `name`, `stable_id`, `matched_line` (spec §2 — `find`'s row does
+/// not list `kind`/`cwd`, unlike `list`'s). Level 3 adds the same six
+/// generic `PaneInfo` fields `list` adds — `title`, `host`, `cmd`, `ns`,
+/// `locked`, `id` — since `find` carries a `PaneInfo` too and falls under
+/// the same "level 3 = full PaneInfo" rule; `kind`/`cwd` are deliberately
+/// not added even at level 3, since the spec never asks for them on `find`.
+impl Render for FindResponse {
+    fn scalars(&self, _level: u8) -> Vec<(&'static str, Scalar)> {
+        vec![]
+    }
+
+    fn payload(&self, level: u8) -> Payload<'_> {
+        let verbose = level >= 3;
+        let mut headers = vec!["name", "stable_id", "matched_line"];
+        if verbose {
+            headers.extend(pane_metadata_headers());
+        }
+        let rows = self
+            .matches
+            .iter()
+            .map(|m| {
+                let mut row = vec![
+                    opt_cell(&m.pane.name),
+                    Scalar::Str(m.pane.stable_id.to_string()),
+                    Scalar::Str(m.matched_line.clone()),
+                ];
+                if verbose {
+                    row.extend(pane_metadata_row(&m.pane));
+                }
+                row
+            })
+            .collect();
+        Payload::Table(Table::new(headers, rows))
+    }
+
+    fn payload_key(&self) -> &'static str {
+        "matches"
+    }
 }
 
 /// Response from `tb send`.
@@ -580,5 +709,151 @@ mod tests {
             "error should name both flags so the user can see the cause: {msg}"
         );
         assert!(buf.is_empty(), "rejected combination should write nothing");
+    }
+
+    /// Builds a `PaneInfo` with distinct, greppable values in every field so
+    /// a test can assert on any of them without ambiguity.
+    fn sample_pane(id: &str) -> PaneInfo {
+        PaneInfo {
+            name: Some(format!("codeword-{id}")),
+            ns: Some("proj".to_string()),
+            id: format!("main:0.{id}"),
+            stable_id: PaneId::parse(&format!("%{id}")).unwrap(),
+            title: "my task title".to_string(),
+            host: "dev-host".to_string(),
+            cwd: "/home/user/work".to_string(),
+            cmd: "zsh".to_string(),
+            locked: Some("busy".to_string()),
+            kind: PaneKind::Shell,
+        }
+    }
+
+    #[test]
+    fn list_level0_emits_four_csv_columns() {
+        let resp = ListResponse {
+            panes: vec![sample_pane("1")],
+        };
+        let csv = crate::render::csv_out::csv_out(&resp, 0).unwrap();
+        let header = csv.lines().next().unwrap();
+        assert_eq!(header, "name,stable_id,kind,cwd");
+    }
+
+    #[test]
+    fn list_level3_adds_metadata_columns() {
+        let resp = ListResponse {
+            panes: vec![sample_pane("1")],
+        };
+        let csv = crate::render::csv_out::csv_out(&resp, 3).unwrap();
+        let header = csv.lines().next().unwrap();
+        assert_eq!(
+            header,
+            "name,stable_id,kind,cwd,title,host,cmd,ns,locked,id"
+        );
+        assert!(csv.contains("my task title"), "title value missing: {csv}");
+        assert!(csv.contains("dev-host"), "host value missing: {csv}");
+    }
+
+    #[test]
+    fn list_csv_quotes_cwd_with_comma() {
+        let mut pane = sample_pane("1");
+        pane.cwd = "/home/user, work".to_string();
+        let resp = ListResponse { panes: vec![pane] };
+        let csv = crate::render::csv_out::csv_out(&resp, 0).unwrap();
+
+        let mut reader = csv::Reader::from_reader(csv.as_bytes());
+        let headers = reader.headers().unwrap().clone();
+        let cwd_idx = headers.iter().position(|h| h == "cwd").unwrap();
+        let record = reader.records().next().unwrap().unwrap();
+        assert_eq!(&record[cwd_idx], "/home/user, work");
+    }
+
+    #[test]
+    fn list_json_uses_panes_key_and_kind_string() {
+        let resp = ListResponse {
+            panes: vec![sample_pane("1")],
+        };
+        let json = crate::render::json_out::json_out(&resp, 0);
+        let value: serde_json::Value = serde_json::from_str(&json).unwrap();
+        let panes = value["panes"].as_array().expect("panes is a JSON array");
+        assert_eq!(panes.len(), 1);
+        assert_eq!(panes[0]["kind"], serde_json::json!("shell"));
+        assert_eq!(panes[0]["name"], serde_json::json!("codeword-1"));
+        assert!(value.get("output").is_none());
+    }
+
+    #[test]
+    fn list_opt_fields_render_as_empty_cell_when_none() {
+        let mut pane = sample_pane("1");
+        pane.name = None;
+        let resp = ListResponse { panes: vec![pane] };
+        let csv = crate::render::csv_out::csv_out(&resp, 0).unwrap();
+        let mut reader = csv::Reader::from_reader(csv.as_bytes());
+        let record = reader.records().next().unwrap().unwrap();
+        assert_eq!(&record[0], "", "None name should render as an empty cell");
+    }
+
+    #[test]
+    fn list_json_renders_none_name_as_real_null_not_empty_string() {
+        let mut pane = sample_pane("1");
+        pane.name = None;
+        let resp = ListResponse { panes: vec![pane] };
+        let json = crate::render::json_out::json_out(&resp, 0);
+        let value: serde_json::Value = serde_json::from_str(&json).unwrap();
+        let name = &value["panes"][0]["name"];
+        assert!(
+            name.is_null(),
+            "None name must serialize as JSON null, not \"\": got {name:?}"
+        );
+    }
+
+    #[test]
+    fn find_level0_emits_three_csv_columns() {
+        let resp = FindResponse {
+            matches: vec![FindMatch {
+                pane: sample_pane("1"),
+                matched_line: "found this".to_string(),
+            }],
+        };
+        let csv = crate::render::csv_out::csv_out(&resp, 0).unwrap();
+        let header = csv.lines().next().unwrap();
+        assert_eq!(header, "name,stable_id,matched_line");
+        assert!(csv.contains("found this"));
+        assert!(
+            !csv.contains("kind") && !csv.contains("cwd"),
+            "find level 0 must not carry list's kind/cwd columns: {csv}"
+        );
+    }
+
+    #[test]
+    fn find_level3_adds_metadata_columns_but_not_kind_or_cwd() {
+        let resp = FindResponse {
+            matches: vec![FindMatch {
+                pane: sample_pane("1"),
+                matched_line: "found this".to_string(),
+            }],
+        };
+        let csv = crate::render::csv_out::csv_out(&resp, 3).unwrap();
+        let header = csv.lines().next().unwrap();
+        assert_eq!(
+            header,
+            "name,stable_id,matched_line,title,host,cmd,ns,locked,id"
+        );
+    }
+
+    #[test]
+    fn find_json_uses_matches_key() {
+        let resp = FindResponse {
+            matches: vec![FindMatch {
+                pane: sample_pane("1"),
+                matched_line: "found this".to_string(),
+            }],
+        };
+        let json = crate::render::json_out::json_out(&resp, 0);
+        let value: serde_json::Value = serde_json::from_str(&json).unwrap();
+        let matches = value["matches"]
+            .as_array()
+            .expect("matches is a JSON array");
+        assert_eq!(matches[0]["matched_line"], serde_json::json!("found this"));
+        assert!(value.get("output").is_none());
     }
 }

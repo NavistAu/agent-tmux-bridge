@@ -29,11 +29,10 @@ struct RawPane {
     height: String,
     #[allow(dead_code)]
     active: bool,
-    // Not yet consumed in production code — carried for Task 7's `kind`
-    // classification (pane_kind::classify), which needs both flags.
-    #[allow(dead_code)]
+    /// `#{alternate_on}` / `#{pane_in_mode}` — the two flags
+    /// `pane_kind::classify` needs beyond `cmd`, consumed in `list_panes` to
+    /// populate `PaneInfo.kind` at no extra subprocess cost.
     alternate_on: bool,
-    #[allow(dead_code)]
     pane_in_mode: bool,
     /// Raw `#{pane_title}`. Arbitrary text, may contain `|`.
     title: String,
@@ -144,6 +143,7 @@ pub fn list_panes() -> Result<Vec<PaneInfo>> {
         let ns = tmux::get_pane_option(&stable_id, TCB_NS_OPTION).unwrap_or(None);
 
         let host = resolve_host(&raw.cmd, &raw.title);
+        let kind = pane_kind::classify(&raw.cmd, raw.alternate_on, raw.pane_in_mode);
 
         panes.push(PaneInfo {
             name,
@@ -155,6 +155,7 @@ pub fn list_panes() -> Result<Vec<PaneInfo>> {
             cwd: raw.cwd,
             cmd: raw.cmd,
             locked,
+            kind,
         });
     }
 
@@ -216,7 +217,11 @@ pub fn resolve_target(target: &str, force: bool) -> Result<(PaneId, PaneInfo)> {
             if !force {
                 return Err(TcbError::PaneNotRegistered(target.to_string()));
             }
-            // Force: return a minimal PaneInfo for the resolved pane
+            // Force: return a minimal PaneInfo for the resolved pane. No
+            // cmd/alternate_on/pane_in_mode were fetched for this fallback
+            // path, so `kind` can't be classified — Unknown is the honest
+            // answer, matching `classify`'s own fallback for an
+            // unrecognized command.
             let info = PaneInfo {
                 name: None,
                 ns: None,
@@ -227,6 +232,7 @@ pub fn resolve_target(target: &str, force: bool) -> Result<(PaneId, PaneInfo)> {
                 cwd: String::new(),
                 cmd: String::new(),
                 locked: None,
+                kind: pane_kind::PaneKind::Unknown,
             };
             return Ok((stable_id, info));
         }
@@ -321,6 +327,7 @@ mod tests {
             cwd: String::new(),
             cmd: String::new(),
             locked: None,
+            kind: pane_kind::PaneKind::Unknown,
         }
     }
 

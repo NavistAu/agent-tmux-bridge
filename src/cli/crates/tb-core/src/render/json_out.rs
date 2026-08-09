@@ -47,6 +47,10 @@ fn scalar_to_value(scalar: Scalar) -> Value {
 
 /// Converts table rows into an array of objects keyed by header.
 ///
+/// Each cell goes through the same `scalar_to_value` conversion top-level
+/// scalars use, so a `Scalar::Null` cell (e.g. an unregistered pane's
+/// `name`) becomes a real JSON `null`, not the string `"null"` or `""`.
+///
 /// A well-formed `Table` (built via `Table::new`) has every row exactly
 /// `headers.len()` wide, but that check is debug-only and `Table`'s fields
 /// are `pub`, so a ragged row can reach here in release. Rather than panic
@@ -54,11 +58,12 @@ fn scalar_to_value(scalar: Scalar) -> Value {
 /// omit keys for a short one with no signal either way), this degrades
 /// non-lossy-as-possible and keyed by the one thing that has a name: a row
 /// shorter than `headers` gets `Value::Null` for its missing trailing
-/// cells; a row longer than `headers` has its extra cells dropped, because
-/// there is no header to key them under. `csv_out` makes the opposite
-/// choice for the same input — it rejects a ragged table rather than
-/// tolerate it — which is fine there because its signature already returns
-/// `Result`.
+/// cells — indistinguishable here from a genuine `Scalar::Null` cell, which
+/// is fine since both mean "nothing to report" — and a row longer than
+/// `headers` has its extra cells dropped, because there is no header to key
+/// them under. `csv_out` makes the opposite choice for the same input — it
+/// rejects a ragged table rather than tolerate it — which is fine there
+/// because its signature already returns `Result`.
 fn table_to_value(table: &Table) -> Value {
     Value::Array(
         table
@@ -69,7 +74,8 @@ fn table_to_value(table: &Table) -> Value {
                 for (i, header) in table.headers.iter().enumerate() {
                     let cell = row
                         .get(i)
-                        .map(|cell| Value::String(cell.clone()))
+                        .cloned()
+                        .map(scalar_to_value)
                         .unwrap_or(Value::Null);
                     obj.insert(header.to_string(), cell);
                 }

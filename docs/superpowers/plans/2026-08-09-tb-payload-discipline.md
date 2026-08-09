@@ -10,6 +10,12 @@
 
 **Spec:** `docs/superpowers/specs/2026-08-09-tb-payload-discipline-design.md` — converged against codex over 7 rounds. Read it before starting; this plan implements it and does not restate its rationale.
 
+**Execution order — not the order tasks are numbered.** Run them **1, 2, 3, 4, 6, 7, 8, 9, 10, 5, 11**.
+
+Task 5 rewires every command call site to pass `&OutputCtx`, but `emit` requires `T: Render`, which nothing implements until Tasks 7-10. Running 5 in numeric position leaves `cargo build -p tb` uncompilable across five consecutive tasks with no integration signal — only `cargo test -p tb-core` would work. Deferring 5 until after the `Render` impls exist makes it a mechanical call-site sweep that turns the binary green in one step, and shrinks the broken surface monotonically instead of holding it wide open. Task 6 stays ahead of 7 because `list`'s `Render` impl needs the `kind` classification that Task 6's format-string extension provides.
+
+Expect `cargo build -p tb` to fail from Task 4 until Task 5 completes. Within that window, `cargo test -p tb-core` is the verification signal.
+
 **Working style:** This is a breaking change to the JSON contract. The existing integration suite asserts field names throughout `src/cli/crates/tb/tests/integration/` and will fail loudly as you go. That is expected — Task 11 is where the suite is brought back to green, but update tests within each task as you break them rather than deferring all of it.
 
 ---
@@ -88,7 +94,7 @@ pub struct OutputCtx { pub format: Format, pub level: u8, pub report: bool }
 
 pub enum Scalar { Str(String), Int(i64), Bool(bool), Null }
 
-pub struct Table { pub headers: Vec<&'static str>, pub rows: Vec<Vec<String>> }
+pub struct Table { pub headers: Vec<&'static str>, pub rows: Vec<Vec<Scalar>> }
 
 pub enum Payload<'a> { None, Body(&'a str), Table(Table) }
 
@@ -103,6 +109,8 @@ Contract, which the format backends rely on and the tests must pin:
 - `scalars` returns them in **emission order**; text renders them in that order.
 - `level` is already clamped to 0..=3 by the caller; implementations need not re-clamp.
 - Every row in a `Table` has exactly `headers.len()` cells. The CSV backend would emit ragged output silently otherwise, so assert this in a debug assertion.
+
+**Table cells are `Scalar`, not `String`, for the same reason.** `PaneInfo.name`, `ns`, and `locked` are `Option<String>` and serialize as `null` today. String-only cells would render them `""` in JSON, which is the same lossy stringification the typed scalar exists to prevent — just one layer further down. CSV renders `Scalar::Null` as an empty cell, which is CSV's only spelling for absent.
 
 **Why `Scalar` is typed rather than pre-stringified.** JSON is built from this same description, so a `String`-only scalar would emit `"exit_code": "0"` where today's serde output gives `0`, and `"vault_running": "true"` for a bool. That is a regression for anything parsing tb's JSON. The enum keeps type fidelity across all three backends with one implementation. Text renders `Int`/`Bool` via `Display` and `Null` as the literal `null`.
 
@@ -308,6 +316,12 @@ git commit -m "fix(tb-core): split PaneInfo title from host, extend list-panes f
 ```
 
 ---
+
+### Convention for every `Render` impl (Tasks 7-10)
+
+A response's fields reach the caller by two independent routes: `Render` for normal output, and `derive(Serialize)` for the `--report` spill. They can diverge. A field added to a response struct but never wired into its `Render::scalars` becomes invisible in **all** non-report output at **every** verbosity level, while still appearing in the spill — a silent, easily-missed hole.
+
+So: when adding a field to any response struct, wire it into that struct's `Render::scalars` at the appropriate level in the same commit, or make a deliberate note of why it is spill-only.
 
 ### Task 7: `Render` impls for tabular commands
 
