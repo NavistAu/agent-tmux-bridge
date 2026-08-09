@@ -95,6 +95,7 @@ pub enum Payload<'a> { None, Body(&'a str), Table(Table) }
 pub trait Render {
     fn scalars(&self, level: u8) -> Vec<(&'static str, Scalar)>;
     fn payload(&self, _level: u8) -> Payload<'_> { Payload::None }
+    fn payload_key(&self) -> &'static str { "output" }
 }
 ```
 
@@ -108,6 +109,8 @@ Contract, which the format backends rely on and the tests must pin:
 **Why one `payload` method rather than `body` and `table`.** They are mutually exclusive — a command emits one or the other, never both. Two `Option`-returning methods make that a doc comment the type system cannot enforce, and each of the three backends would then have to decide independently which wins when both are `Some`. That is precisely the silent-divergence failure this trait exists to prevent, so the shape makes it unrepresentable instead.
 
 `Payload` borrows for `Body` because the payload is typically a large field the response already owns (`diff`, `output`) and cloning it on every render would be wasteful. `scalars` returns owned values because they are small and usually computed.
+
+**Why `payload_key` exists.** JSON needs a name for the payload, and it differs per command — `run`'s body is `diff`, `list`'s table is `panes`, `read`'s body is `output`. A single fixed key would silently rename fields that `--format json` consumers already depend on. The method is defaulted to `"output"` so implementers that happen to match it write nothing, and `run`/`list` override. Text and CSV ignore it: text emits the bare body, CSV emits the bare table.
 
 - [ ] **Step 1: Write the failing test**
 
@@ -146,7 +149,7 @@ Each exposes one function taking `&dyn Render` plus level and returning `String`
 **Behaviours to pin, from spec §3:**
 - **text** — one `key=value` per line in `scalars` order, then a blank line, then the body if `Payload::Body`. No blank line when the payload is `Payload::None`. `Scalar::Int` and `Scalar::Bool` render via `Display`; `Scalar::Null` renders as the literal `null`.
 - **csv_out** — header row from `Table::headers`, then rows, written through the `csv` crate so quoting is correct. Returns an error on any payload that is not `Payload::Table`.
-- **json_out** — compact (`to_string`, not `to_string_pretty`), object keyed by `scalars` with **native JSON types preserved** from `Scalar` (`Int` → number, `Bool` → boolean, `Null` → null, never quoted strings), `Payload::Body` under its command's payload key, and `Payload::Table` as an array of objects keyed by header.
+- **json_out** — compact (`to_string`, not `to_string_pretty`), object keyed by `scalars` with **native JSON types preserved** from `Scalar` (`Int` → number, `Bool` → boolean, `Null` → null, never quoted strings), `Payload::Body` under `payload_key()`, and `Payload::Table` as an array of objects keyed by header, also under `payload_key()`.
 
 - [ ] **Step 1: Write the failing tests**
 
@@ -158,6 +161,7 @@ In `render/mod.rs` tests:
 - `csv_errors_on_non_table_payload` — a `Payload::Body` response returns an error rather than empty output.
 - `json_is_compact` — assert the rendered string contains no `\n` and no two-space indent.
 - `json_preserves_scalar_types` — assert an `Int` renders as a JSON number, a `Bool` as a boolean, and a `Null` as null. This is the regression guard for the stringification bug the typed `Scalar` exists to prevent, so assert on parsed `serde_json::Value` types, not on substrings.
+- `json_uses_payload_key` — a response overriding `payload_key()` to `"diff"` puts its body under `diff`, not `output`; a response using the default puts it under `output`.
 
 - [ ] **Step 2: Run tests to verify they fail**
 

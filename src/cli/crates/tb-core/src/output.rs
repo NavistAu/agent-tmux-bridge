@@ -74,6 +74,15 @@ pub trait Render {
     fn payload(&self, _level: u8) -> Payload<'_> {
         Payload::None
     }
+
+    /// JSON key under which `payload` nests (`Payload::Body` or
+    /// `Payload::Table`). Text and CSV ignore this — text emits the bare
+    /// body, CSV emits the bare table. Defaulted to `"output"`; commands
+    /// whose payload has an established name (`run`'s `diff`, `list`'s
+    /// `panes`) override it.
+    fn payload_key(&self) -> &'static str {
+        "output"
+    }
 }
 
 /// Pane status info, included in every pane-targeting response.
