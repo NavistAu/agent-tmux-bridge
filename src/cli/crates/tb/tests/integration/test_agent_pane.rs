@@ -202,6 +202,69 @@ fn signal_status_and_list_are_not_guarded_on_agent_pane() {
     results[3].assert_success();
 }
 
+/// The headline degradation test (spec §"Degradation", verification
+/// criterion 8): a fresh container's `useradd -m` home has no `~/.claude`
+/// at all — not an empty `sessions/` dir, no directory whatsoever — so
+/// `session::config_dir().join("sessions")` doesn't exist. No step here
+/// writes a registry fixture, unlike every other test in this file. Every
+/// command this tranche touches (`list`, `status`, and the four guarded
+/// drivers) must behave exactly as it did before this tranche: no `agent`
+/// kind, no `peer`/`peer_status` fields anywhere, and the four normally-
+/// guarded commands succeed with no `--force` at all.
+///
+/// `mark`/`unmark`/`clear`/`prune`/`signal` are not included: none of them
+/// import `tb_core::session` (verified by grep — only `list`/`status`/
+/// `send`/`read`/`run`/`start`, via `pane::list_panes` or
+/// `session::guard_agent_pane`, ever consult the registry), so registry
+/// absence cannot affect them structurally and a docker round-trip to
+/// reconfirm that would just be slow, not informative.
+#[test]
+fn registry_entirely_absent_every_command_behaves_pre_tranche() {
+    let results = docker_test(&[
+        TestStep::Tcb(&["mark", "plain-pane", "--pane", "$PANE1"]), // [0]
+        TestStep::Tcb(&["list", "--all", "--format", "json"]),      // [1]
+        TestStep::Tcb(&["status", "plain-pane", "--format", "json"]), // [2]
+        TestStep::Tcb(&["send", "plain-pane", "echo hi", "--format", "json"]), // [3]
+        TestStep::Tcb(&["read", "plain-pane", "--format", "json"]), // [4]
+        TestStep::Tcb(&["run", "plain-pane", "echo hi", "--format", "json"]), // [5]
+        TestStep::Tcb(&["start", "plain-pane", "sleep 1", "--format", "json"]), // [6]
+    ]);
+
+    for (i, r) in results.iter().enumerate() {
+        r.assert_success();
+        let _ = i;
+    }
+
+    let list = results[1].json();
+    let panes = list["panes"].as_array().unwrap();
+    let plain = panes
+        .iter()
+        .find(|p| p["name"] == "plain-pane")
+        .expect("plain-pane should be listed");
+    assert_ne!(
+        plain["kind"], "agent",
+        "no registry entry claims this pane: {plain}"
+    );
+
+    for (label, r) in [
+        ("status", &results[2]),
+        ("send", &results[3]),
+        ("read", &results[4]),
+        ("run", &results[5]),
+        ("start", &results[6]),
+    ] {
+        let json = r.json();
+        assert!(
+            json.get("peer").is_none(),
+            "{label}: registry absent, no peer should ever appear: {json}"
+        );
+        assert!(
+            json.get("peer_status").is_none(),
+            "{label}: registry absent, no peer_status should ever appear: {json}"
+        );
+    }
+}
+
 #[test]
 fn non_claude_tui_pane_is_unaffected_by_the_guard() {
     // A TUI-like pane (alternate screen on) with no registry entry claiming

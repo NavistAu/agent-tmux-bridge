@@ -377,6 +377,42 @@ mod tests {
         assert!(resolve_in_dir(&pane("%1"), &dir).is_none());
     }
 
+    /// Distinct from `missing_sessions_dir_yields_none_without_error`: this
+    /// directory exists (as it would right after Claude Code creates
+    /// `~/.claude/` for other purposes but has never written a session
+    /// entry) and contains zero files, rather than not existing at all.
+    /// `read_dir` succeeds and the iteration loop simply never runs.
+    #[test]
+    fn empty_existing_sessions_dir_yields_none_without_error() {
+        let dir = unique_dir("emptydir");
+        std::fs::create_dir_all(&dir).unwrap();
+        assert!(resolve_in_dir(&pane("%1"), &dir).is_none());
+    }
+
+    /// A registry directory where *every* file is unusable in some way
+    /// (invalid JSON, valid JSON missing `name`, valid JSON missing `tmux`
+    /// entirely, and a non-`.json` file that isn't even scanned) yields no
+    /// peer for any pane queried against it, and — the point of the test —
+    /// does not panic or error while getting there. No file here targets
+    /// `%1` at all, well-formed or not, so a `Some` result would mean a
+    /// garbage entry falsely resolved.
+    /// `malformed_json_does_not_block_sibling_entry` already covers "one
+    /// bad file doesn't block a good sibling"; this covers "no good sibling
+    /// exists at all".
+    #[test]
+    fn directory_of_only_garbage_yields_no_peers_and_no_errors() {
+        let dir = unique_dir("allgarbage");
+        write_entry(&dir, "bad.json", "{ not json at all");
+        write_entry(&dir, "notmux.json", r#"{"name":"n","sessionId":"sid"}"#);
+        write_entry(
+            &dir,
+            "noname.json",
+            r#"{"sessionId":"sid","tmux":"main:@1.%1"}"#,
+        );
+        write_entry(&dir, "readme.txt", "not even json, and wrong extension");
+        assert!(resolve_in_dir(&pane("%1"), &dir).is_none());
+    }
+
     #[test]
     fn bg_kind_resolves_like_interactive() {
         let dir = unique_dir("bgkind");
