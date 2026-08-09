@@ -15,13 +15,13 @@
 //! `%N` component equals the target `PaneId`.
 
 use crate::pane_id::PaneId;
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, OnceLock};
 
 /// A Claude Code session resolved from the registry.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct Session {
     pub name: String,
     pub status: Option<String>,
@@ -178,6 +178,59 @@ pub fn resolve_peer(pane: &PaneId) -> Option<Session> {
     }
     let sessions_dir = config_dir().join("sessions");
     resolve_in_dir(pane, &sessions_dir)
+}
+
+/// Outcome of `guard_agent_pane` when it does not refuse: either no peer was
+/// resolved at all (command proceeds exactly as before this tranche), or a
+/// peer resolved but `--force` bypassed the guard (command proceeds, and
+/// per spec §3 must keep reporting `peer`/`peer_status` on its response so
+/// the caller is reminded it is hand-driving an agent pane).
+#[derive(Debug)]
+pub enum GuardOutcome {
+    NoPeer,
+    Forced(Session),
+}
+
+/// The soft guard (spec §4): refuse `pane` for a driving/scraping command
+/// when it has a resolved Claude peer, unless `force` is set.
+///
+/// - `Ok(GuardOutcome::NoPeer)` — no peer resolved; command proceeds
+///   unguarded, exactly as before this tranche.
+/// - `Ok(GuardOutcome::Forced(session))` — peer resolved but `force`
+///   bypassed the guard; caller reports `peer`/`peer_status` from `session`.
+/// - `Err(Box::new((TcbError::AgentPaneGuarded, session)))` — peer
+///   resolved, not forced: refuse. The `Session` rides alongside the error
+///   (rather than inside the `TcbError` variant itself, which carries only
+///   display strings — see `error.rs`) so the caller can hand it to
+///   `output::print_agent_guard_error` for the structured `peer`/
+///   `peer_status` fields, without a second call to `resolve_peer`. Boxed
+///   because the bare tuple trips clippy's `result_large_err` (a `Session`
+///   is several owned `String`s) — this is the error path only, so the
+///   extra indirection is free in practice.
+///
+/// `display_name` is what the error names as "pane '{name}'" — the target
+/// string the caller typed, not necessarily the same as `session.name`.
+pub fn guard_agent_pane(
+    display_name: &str,
+    pane: &PaneId,
+    force: bool,
+) -> std::result::Result<GuardOutcome, Box<(crate::error::TcbError, Session)>> {
+    let Some(session) = resolve_peer(pane) else {
+        return Ok(GuardOutcome::NoPeer);
+    };
+    if force {
+        return Ok(GuardOutcome::Forced(session));
+    }
+    let status_display = session
+        .status
+        .clone()
+        .unwrap_or_else(|| "unknown".to_string());
+    let err = crate::error::TcbError::AgentPaneGuarded(
+        display_name.to_string(),
+        session.name.clone(),
+        status_display,
+    );
+    Err(Box::new((err, session)))
 }
 
 #[cfg(test)]
@@ -450,5 +503,127 @@ mod tests {
         }
 
         assert!(result.is_none());
+    }
+
+    // --- guard_agent_pane: the soft guard (spec §4) ---
+
+    /// Points `$CLAUDE_CONFIG_DIR` at `dir` and clears `$TMUX_PANE` (unless
+    /// `tmux_pane` is given) for the duration of `f`, restoring both
+    /// afterward. Centralises the save/set/restore dance the `resolve_peer`
+    /// e2e tests above repeat by hand, since `guard_agent_pane`'s tests need
+    /// it several more times.
+    fn with_env<R>(dir: &Path, tmux_pane: Option<&str>, f: impl FnOnce() -> R) -> R {
+        let _guard = ENV_LOCK.lock().unwrap_or_else(|p| p.into_inner());
+        let prior_config = std::env::var("CLAUDE_CONFIG_DIR").ok();
+        let prior_tmux_pane = std::env::var("TMUX_PANE").ok();
+        unsafe {
+            std::env::set_var("CLAUDE_CONFIG_DIR", dir);
+            match tmux_pane {
+                Some(v) => std::env::set_var("TMUX_PANE", v),
+                None => std::env::remove_var("TMUX_PANE"),
+            }
+        }
+
+        let result = f();
+
+        unsafe {
+            match &prior_config {
+                Some(v) => std::env::set_var("CLAUDE_CONFIG_DIR", v),
+                None => std::env::remove_var("CLAUDE_CONFIG_DIR"),
+            }
+            match &prior_tmux_pane {
+                Some(v) => std::env::set_var("TMUX_PANE", v),
+                None => std::env::remove_var("TMUX_PANE"),
+            }
+        }
+        result
+    }
+
+    #[test]
+    fn guard_returns_no_peer_when_unresolved() {
+        let dir = unique_dir("guard-nopeer");
+        with_env(&dir, None, || {
+            let outcome = guard_agent_pane("worker", &pane("%1"), false);
+            assert!(matches!(outcome, Ok(GuardOutcome::NoPeer)));
+        });
+    }
+
+    #[test]
+    fn guard_refuses_resolved_peer_without_force() {
+        let dir = unique_dir("guard-refuse");
+        write_entry(
+            &dir.join("sessions"),
+            "1.json",
+            r#"{"name":"skilleval-c0","sessionId":"sid","status":"idle","tmux":"main:@1.%20"}"#,
+        );
+        with_env(&dir, None, || {
+            let boxed = guard_agent_pane("worker", &pane("%20"), false)
+                .expect_err("resolved peer without --force must refuse");
+            let (tcb_err, session) = *boxed;
+            assert_eq!(session.name, "skilleval-c0");
+            let msg = tcb_err.to_string();
+            assert!(msg.contains("worker"), "message should name the target: {msg}");
+            assert!(
+                msg.contains("skilleval-c0"),
+                "message should name the peer: {msg}"
+            );
+            assert!(
+                msg.contains("idle"),
+                "message should carry peer status: {msg}"
+            );
+            assert!(
+                msg.contains("SendMessage"),
+                "message should point at SendMessage: {msg}"
+            );
+            assert!(
+                msg.contains("--force"),
+                "message should point at --force: {msg}"
+            );
+        });
+    }
+
+    #[test]
+    fn guard_uses_unknown_for_null_status() {
+        let dir = unique_dir("guard-nullstatus");
+        write_entry(
+            &dir.join("sessions"),
+            "1.json",
+            r#"{"name":"n","sessionId":"sid","status":null,"tmux":"main:@1.%21"}"#,
+        );
+        with_env(&dir, None, || {
+            let (tcb_err, _) = *guard_agent_pane("worker", &pane("%21"), false).unwrap_err();
+            assert!(tcb_err.to_string().contains("unknown"));
+        });
+    }
+
+    #[test]
+    fn guard_force_bypasses_and_returns_session() {
+        let dir = unique_dir("guard-forced");
+        write_entry(
+            &dir.join("sessions"),
+            "1.json",
+            r#"{"name":"skilleval-c0","sessionId":"sid","status":"idle","tmux":"main:@1.%22"}"#,
+        );
+        with_env(&dir, None, || {
+            let outcome = guard_agent_pane("worker", &pane("%22"), true).unwrap();
+            match outcome {
+                GuardOutcome::Forced(session) => assert_eq!(session.name, "skilleval-c0"),
+                GuardOutcome::NoPeer => panic!("force on a resolved peer must return Forced"),
+            }
+        });
+    }
+
+    #[test]
+    fn guard_self_reference_is_not_guarded_even_without_force() {
+        let dir = unique_dir("guard-selfref");
+        write_entry(
+            &dir.join("sessions"),
+            "1.json",
+            r#"{"name":"me","sessionId":"sid","tmux":"main:@1.%23"}"#,
+        );
+        with_env(&dir, Some("%23"), || {
+            let outcome = guard_agent_pane("worker", &pane("%23"), false).unwrap();
+            assert!(matches!(outcome, GuardOutcome::NoPeer));
+        });
     }
 }

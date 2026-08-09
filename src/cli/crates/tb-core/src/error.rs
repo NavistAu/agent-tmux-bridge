@@ -41,6 +41,19 @@ pub enum TcbError {
     #[error("unsupported command form: {0}")]
     UnsupportedCommand(String),
 
+    /// The soft guard (spec §4): pane `.0` has a resolved Claude peer named
+    /// `.1` with registry status `.2` ("unknown" when the registry's
+    /// `status` was null), and `--force` was not passed. Raised by
+    /// `session::guard_agent_pane`, which also hands back the peer's full
+    /// `Session` alongside this error so `output::print_agent_guard_error`
+    /// can report structured `peer`/`peer_status` fields — this variant
+    /// itself carries only display strings, kept simple for `thiserror`'s
+    /// message interpolation.
+    #[error(
+        "pane '{0}' is Claude session '{1}' ({2})\n       use SendMessage to reach it, or --force to drive the TUI directly"
+    )]
+    AgentPaneGuarded(String, String, String),
+
     #[error(transparent)]
     Io(#[from] std::io::Error),
 }

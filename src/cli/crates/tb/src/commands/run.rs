@@ -2,11 +2,22 @@ use std::time::{Duration, Instant};
 use tb_core::capture;
 use tb_core::output::{emit, OutputCtx, RunResponse};
 use tb_core::pane;
+use tb_core::session::{self, GuardOutcome};
 
 pub fn run(target: &str, command: &str, timeout: u64, force: bool, ctx: &OutputCtx) {
     let (pane_id, info) = match pane::resolve_target(target, force) {
         Ok(r) => r,
         Err(e) => tb_core::output::print_error(&e.to_string()),
+    };
+
+    // The soft guard (spec §4) — see send.rs for the full rationale.
+    let peer = match session::guard_agent_pane(target, &pane_id, force) {
+        Ok(GuardOutcome::NoPeer) => None,
+        Ok(GuardOutcome::Forced(session)) => Some(session),
+        Err(boxed) => {
+            let (e, session) = *boxed;
+            tb_core::output::print_agent_guard_error(&e.to_string(), &session, ctx.level)
+        }
     };
 
     let start = Instant::now();
@@ -28,5 +39,6 @@ pub fn run(target: &str, command: &str, timeout: u64, force: bool, ctx: &OutputC
         exit_code: result.exit_code,
         redacted: redacted_count,
         elapsed,
+        peer,
     }, ctx);
 }

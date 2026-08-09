@@ -2,6 +2,7 @@ use crate::pane_id::PaneId;
 use crate::pane_kind::PaneKind;
 use crate::render::Format;
 use crate::render::csv_out::CsvPayloadError;
+use crate::session::Session;
 use serde::Serialize;
 use std::io::Write;
 
@@ -223,6 +224,26 @@ fn extend_pane_metadata(scalars: &mut Vec<(&'static str, Scalar)>, pane: &PaneIn
     );
 }
 
+/// Appends `peer`/`peer_status` at level 0, plus `session_id`/`peer_cwd` at
+/// level >= 1, when `peer` is `Some` — spec §3's fields for a pane with a
+/// resolved Claude session. Every pane-targeting response that can carry a
+/// peer (`StatusResponse` unconditionally; `Send`/`Read`/`Run`/
+/// `StartResponse` only when `--force` bypassed the guard, per
+/// `session::guard_agent_pane`'s `Forced` case) calls this rather than
+/// hand-rolling the same four pushes, so the four field names and the
+/// level-0/level-1 split can't drift between call sites. A `None` peer adds
+/// nothing at any level — unforced commands on non-agent panes carry
+/// neither field, per spec §3.
+fn extend_peer(scalars: &mut Vec<(&'static str, Scalar)>, peer: &Option<Session>, level: u8) {
+    let Some(peer) = peer else { return };
+    scalars.push(("peer", Scalar::Str(peer.name.clone())));
+    scalars.push(("peer_status", opt_cell(&peer.status)));
+    if level >= 1 {
+        scalars.push(("session_id", Scalar::Str(peer.session_id.clone())));
+        scalars.push(("peer_cwd", Scalar::Str(peer.cwd.clone())));
+    }
+}
+
 /// Response from `tb list`.
 #[derive(Debug, Serialize)]
 pub struct ListResponse {
@@ -275,6 +296,10 @@ pub struct ReadResponse {
     pub pane: PaneInfo,
     pub output: String,
     pub lines: usize,
+    /// `Some` only when `--force` bypassed the agent-pane guard (spec §3,
+    /// §4 — see `SendResponse.peer`).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub peer: Option<Session>,
 }
 
 /// Level 0: the captured content only (spec §2) — no `pane`, no `lines`.
@@ -292,6 +317,7 @@ pub struct ReadResponse {
 impl Render for ReadResponse {
     fn scalars(&self, level: u8) -> Vec<(&'static str, Scalar)> {
         let mut scalars = vec![];
+        extend_peer(&mut scalars, &self.peer, level);
         if level >= 3 {
             extend_pane_metadata(&mut scalars, &self.pane);
         }
@@ -312,6 +338,13 @@ pub struct StatusResponse {
     pub ssh_target: Option<String>,
     pub vault_running: bool,
     pub secrets_available: Vec<String>,
+    /// The pane's resolved Claude session (spec §3), `None` for a non-agent
+    /// pane. Unlike `Send`/`Read`/`Run`/`StartResponse`'s `peer`, this is
+    /// populated unconditionally (not gated on `--force`): `status` is not
+    /// guarded (spec §4 — it's how a caller discovers the peer in the first
+    /// place), so there is no bypass to gate on.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub peer: Option<Session>,
 }
 
 /// Level 0: `kind`, `host`, `cwd`, `ssh_target`, `vault_running` (spec §2).
@@ -350,6 +383,7 @@ impl Render for StatusResponse {
             ("ssh_target", opt_cell(&self.ssh_target)),
             ("vault_running", Scalar::Bool(self.vault_running)),
         ];
+        extend_peer(&mut scalars, &self.peer, level);
         if level >= 1 {
             scalars.push((
                 "secrets_available",
@@ -428,6 +462,11 @@ pub struct SendResponse {
     /// caller can detect an unexpected pane state (e.g. a dialog) without a
     /// separate `tb read`. ANSI-stripped, visible-screen snapshot.
     pub before: String,
+    /// `Some` only when `--force` bypassed the agent-pane guard (spec §3, §4
+    /// — `send` refuses outright otherwise, so this response is never even
+    /// built for an unforced agent pane).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub peer: Option<Session>,
 }
 
 /// Level 0: `status` only (spec §2) — no pre-send screen. The screen moves
@@ -444,6 +483,7 @@ pub struct SendResponse {
 impl Render for SendResponse {
     fn scalars(&self, level: u8) -> Vec<(&'static str, Scalar)> {
         let mut scalars = vec![("status", Scalar::Str(self.status.clone()))];
+        extend_peer(&mut scalars, &self.peer, level);
         if level >= 3 {
             extend_pane_metadata(&mut scalars, &self.pane);
         }
@@ -577,6 +617,10 @@ pub struct RunResponse {
     pub exit_code: Option<i32>,
     pub redacted: u32,
     pub elapsed: String,
+    /// `Some` only when `--force` bypassed the agent-pane guard (spec §3,
+    /// §4 — see `SendResponse.peer`).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub peer: Option<Session>,
 }
 
 /// Level 0: `exit_code` and the `diff` body (spec §2); `redacted` and
@@ -629,6 +673,7 @@ impl Render for RunResponse {
         if self.status != "completed" {
             scalars.push(("status", Scalar::Str(self.status.clone())));
         }
+        extend_peer(&mut scalars, &self.peer, level);
         if level >= 3 {
             scalars.push(("elapsed", Scalar::Str(self.elapsed.clone())));
             extend_pane_metadata(&mut scalars, &self.pane);
@@ -665,6 +710,13 @@ pub struct StartResponse {
     pub status: String,
     pub pane: PaneInfo,
     pub command: String,
+    /// `Some` only when `--force` bypassed the agent-pane guard (spec §3,
+    /// §4 — see `SendResponse.peer`). **Never reaches the caller in `text`
+    /// format** — `bare_text` below outranks this field entirely, per spec
+    /// §3's one absolute exception: a forced `start` reports `peer` under
+    /// `--format json` only.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub peer: Option<Session>,
 }
 
 /// Level 0: `handle` only (spec §2) — text format renders this and nothing
@@ -683,6 +735,7 @@ pub struct StartResponse {
 impl Render for StartResponse {
     fn scalars(&self, level: u8) -> Vec<(&'static str, Scalar)> {
         let mut scalars = vec![("handle", Scalar::Str(self.handle.clone()))];
+        extend_peer(&mut scalars, &self.peer, level);
         if level >= 3 {
             extend_pane_metadata(&mut scalars, &self.pane);
         }
@@ -1256,6 +1309,49 @@ pub fn print_error(error: &str) -> ! {
     std::process::exit(1);
 }
 
+/// Error response for the agent-pane guard (`TcbError::AgentPaneGuarded`,
+/// `error.rs`; raised by `session::guard_agent_pane`). A generic
+/// `ErrorResponse` carries only `error`; spec §3 also wants `peer`/
+/// `peer_status` "inside the guard error" — structured fields, not just
+/// text embedded in the message — so a caller scripting against `--format
+/// json` can branch on the peer the same way a forced response reports it,
+/// without parsing the message string. `session_id`/`peer_cwd` join at
+/// level >= 1, the same ladder every other response's peer fields follow
+/// (see `extend_peer`).
+#[derive(Debug, Serialize)]
+struct AgentGuardErrorResponse {
+    error: String,
+    peer: String,
+    peer_status: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    session_id: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    peer_cwd: Option<String>,
+}
+
+/// Builds the pretty-printed JSON body for the agent-pane guard's error.
+/// Split from `print_agent_guard_error` (which calls `std::process::exit`,
+/// same reason `emit`/`emit_to` are split) so the shape is testable without
+/// killing the test process.
+fn agent_guard_error_json(error: &str, session: &Session, level: u8) -> String {
+    let body = AgentGuardErrorResponse {
+        error: error.to_string(),
+        peer: session.name.clone(),
+        peer_status: session.status.clone(),
+        session_id: (level >= 1).then(|| session.session_id.clone()),
+        peer_cwd: (level >= 1).then(|| session.cwd.clone()),
+    };
+    serde_json::to_string_pretty(&body).unwrap()
+}
+
+/// Print the agent-pane guard's error to stderr as JSON and exit 1 — see
+/// `AgentGuardErrorResponse`. Always JSON, matching `print_error`'s
+/// existing convention of not consulting `ctx.format` for error output.
+pub fn print_agent_guard_error(error: &str, session: &Session, level: u8) -> ! {
+    eprintln!("{}", agent_guard_error_json(error, session, level));
+    std::process::exit(1);
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1544,6 +1640,7 @@ mod tests {
             pane: sample_pane("1"),
             output: "line one\nline two".to_string(),
             lines: 2,
+            peer: None,
         };
         let json = crate::render::json_out::json_out(&resp, 0);
         let value: serde_json::Value = serde_json::from_str(&json).unwrap();
@@ -1564,6 +1661,7 @@ mod tests {
             pane: sample_pane("1"),
             output: "content".to_string(),
             lines: 1,
+            peer: None,
         };
         let json = crate::render::json_out::json_out(&resp, 3);
         let value: serde_json::Value = serde_json::from_str(&json).unwrap();
@@ -1581,6 +1679,7 @@ mod tests {
             status: "sent".to_string(),
             pane: sample_pane("1"),
             before: "pre-send screen contents".to_string(),
+            peer: None,
         };
         let json = crate::render::json_out::json_out(&resp, 0);
         let value: serde_json::Value = serde_json::from_str(&json).unwrap();
@@ -1597,6 +1696,7 @@ mod tests {
             status: "sent".to_string(),
             pane: sample_pane("1"),
             before: "pre-send screen contents".to_string(),
+            peer: None,
         };
         let json = crate::render::json_out::json_out(&resp, 1);
         let value: serde_json::Value = serde_json::from_str(&json).unwrap();
@@ -1616,6 +1716,7 @@ mod tests {
             exit_code: Some(1),
             redacted: 0,
             elapsed: "0.3s".to_string(),
+            peer: None,
         };
         let json = crate::render::json_out::json_out(&resp, 0);
         let value: serde_json::Value = serde_json::from_str(&json).unwrap();
@@ -1649,6 +1750,7 @@ mod tests {
             exit_code: Some(0),
             redacted: 0,
             elapsed: "0.1s".to_string(),
+            peer: None,
         };
         let json = crate::render::json_out::json_out(&resp, 0);
         let value: serde_json::Value = serde_json::from_str(&json).unwrap();
@@ -1670,6 +1772,7 @@ mod tests {
             exit_code: None,
             redacted: 0,
             elapsed: "0.1s".to_string(),
+            peer: None,
         };
         let json = crate::render::json_out::json_out(&resp, 0);
         let value: serde_json::Value = serde_json::from_str(&json).unwrap();
@@ -1688,6 +1791,7 @@ mod tests {
             exit_code: Some(0),
             redacted: 0,
             elapsed: "0.1s".to_string(),
+            peer: None,
         };
         let json = crate::render::json_out::json_out(&resp, 0);
         let value: serde_json::Value = serde_json::from_str(&json).unwrap();
@@ -1709,6 +1813,7 @@ mod tests {
             exit_code: Some(0),
             redacted: 2,
             elapsed: "0.1s".to_string(),
+            peer: None,
         };
         let json = crate::render::json_out::json_out(&resp, 0);
         let value: serde_json::Value = serde_json::from_str(&json).unwrap();
@@ -1727,6 +1832,7 @@ mod tests {
             exit_code: Some(0),
             redacted: 0,
             elapsed: "0.4s".to_string(),
+            peer: None,
         };
         let json = crate::render::json_out::json_out(&resp, 3);
         let value: serde_json::Value = serde_json::from_str(&json).unwrap();
@@ -1749,6 +1855,7 @@ mod tests {
             exit_code: Some(0),
             redacted: 0,
             elapsed: "0.2s".to_string(),
+            peer: None,
         }
     }
 
@@ -1801,6 +1908,7 @@ mod tests {
             status: "running".to_string(),
             pane: sample_pane("1"),
             command: "cargo build".to_string(),
+            peer: None,
         }
     }
 
@@ -2045,6 +2153,7 @@ mod tests {
             ssh_target: ssh_target.map(|s| s.to_string()),
             vault_running,
             secrets_available: secrets.iter().map(|s| s.to_string()).collect(),
+            peer: None,
         }
     }
 
@@ -2521,5 +2630,183 @@ mod tests {
         let value: serde_json::Value = serde_json::from_str(&json).unwrap();
         assert_eq!(value["target"], "api-key");
         assert!(value.get("name").is_none(), "unified into target: {value}");
+    }
+
+    // --- peer/peer_status fields (spec §3) ---
+
+    fn sample_peer() -> Session {
+        Session {
+            name: "skilleval-c0".to_string(),
+            status: Some("idle".to_string()),
+            session_id: "sid-42".to_string(),
+            kind: "interactive".to_string(),
+            cwd: "/home/u/agent-work".to_string(),
+        }
+    }
+
+    #[test]
+    fn status_reports_peer_and_peer_status_at_level0() {
+        let mut resp = sample_status(None, &[], false);
+        resp.peer = Some(sample_peer());
+        let json = crate::render::json_out::json_out(&resp, 0);
+        let value: serde_json::Value = serde_json::from_str(&json).unwrap();
+        assert_eq!(value["peer"], "skilleval-c0");
+        assert_eq!(value["peer_status"], "idle");
+        assert!(
+            value.get("session_id").is_none(),
+            "session_id is level >= 1: {value}"
+        );
+        assert!(
+            value.get("peer_cwd").is_none(),
+            "peer_cwd is level >= 1: {value}"
+        );
+    }
+
+    #[test]
+    fn status_level1_adds_session_id_and_peer_cwd() {
+        let mut resp = sample_status(None, &[], false);
+        resp.peer = Some(sample_peer());
+        let json = crate::render::json_out::json_out(&resp, 1);
+        let value: serde_json::Value = serde_json::from_str(&json).unwrap();
+        assert_eq!(value["session_id"], "sid-42");
+        assert_eq!(value["peer_cwd"], "/home/u/agent-work");
+    }
+
+    #[test]
+    fn status_omits_peer_fields_when_no_peer() {
+        let resp = sample_status(None, &[], false);
+        let json = crate::render::json_out::json_out(&resp, 1);
+        let value: serde_json::Value = serde_json::from_str(&json).unwrap();
+        assert!(value.get("peer").is_none(), "no peer: {value}");
+        assert!(value.get("peer_status").is_none(), "no peer: {value}");
+        assert!(value.get("session_id").is_none(), "no peer: {value}");
+        assert!(value.get("peer_cwd").is_none(), "no peer: {value}");
+    }
+
+    #[test]
+    fn status_peer_status_null_when_registry_status_null() {
+        let mut resp = sample_status(None, &[], false);
+        let mut peer = sample_peer();
+        peer.status = None;
+        resp.peer = Some(peer);
+        let json = crate::render::json_out::json_out(&resp, 0);
+        let value: serde_json::Value = serde_json::from_str(&json).unwrap();
+        assert!(
+            value.get("peer_status").is_some_and(|v| v.is_null()),
+            "absent registry status renders as a present null, not omitted: {value}"
+        );
+    }
+
+    #[test]
+    fn send_forced_response_includes_peer() {
+        let mut resp = SendResponse {
+            status: "sent".to_string(),
+            pane: sample_pane("1"),
+            before: "screen".to_string(),
+            peer: Some(sample_peer()),
+        };
+        let json = crate::render::json_out::json_out(&resp, 0);
+        let value: serde_json::Value = serde_json::from_str(&json).unwrap();
+        assert_eq!(value["peer"], "skilleval-c0");
+        assert_eq!(value["peer_status"], "idle");
+
+        resp.peer = None;
+        let json = crate::render::json_out::json_out(&resp, 0);
+        let value: serde_json::Value = serde_json::from_str(&json).unwrap();
+        assert!(
+            value.get("peer").is_none(),
+            "unforced/non-agent send carries no peer: {value}"
+        );
+    }
+
+    #[test]
+    fn read_forced_response_includes_peer_even_at_level0() {
+        // ReadResponse otherwise has no level-0 scalars at all — peer must
+        // still surface there.
+        let resp = ReadResponse {
+            pane: sample_pane("1"),
+            output: "content".to_string(),
+            lines: 1,
+            peer: Some(sample_peer()),
+        };
+        let json = crate::render::json_out::json_out(&resp, 0);
+        let value: serde_json::Value = serde_json::from_str(&json).unwrap();
+        assert_eq!(value["peer"], "skilleval-c0");
+    }
+
+    #[test]
+    fn run_forced_response_includes_peer() {
+        let mut resp = run_with_before_after();
+        resp.peer = Some(sample_peer());
+        let json = crate::render::json_out::json_out(&resp, 0);
+        let value: serde_json::Value = serde_json::from_str(&json).unwrap();
+        assert_eq!(value["peer"], "skilleval-c0");
+        assert_eq!(value["peer_status"], "idle");
+    }
+
+    #[test]
+    fn start_forced_json_includes_peer() {
+        let mut resp = sample_start();
+        resp.peer = Some(sample_peer());
+        let json = crate::render::json_out::json_out(&resp, 0);
+        let value: serde_json::Value = serde_json::from_str(&json).unwrap();
+        assert_eq!(value["peer"], "skilleval-c0");
+        assert_eq!(value["peer_status"], "idle");
+    }
+
+    /// Spec §3's one absolute exception: even a forced `tb start` with a
+    /// peer stays a bare handle in text format at every level — `bare_text`
+    /// outranks the peer fields entirely.
+    #[test]
+    fn start_forced_text_format_is_still_bare_handle() {
+        let mut resp = sample_start();
+        resp.peer = Some(sample_peer());
+        for level in 0u8..=3 {
+            let ctx = OutputCtx {
+                format: Format::Text,
+                level,
+                report: false,
+            };
+            let mut buf = Vec::new();
+            emit_to(&resp, &ctx, &mut buf).unwrap();
+            let out = String::from_utf8(buf).unwrap();
+            assert_eq!(out, "h-abc123\n", "level {level} must still be bare: {out}");
+            assert!(
+                !out.contains("skilleval-c0"),
+                "peer must never leak into bare text: {out}"
+            );
+        }
+    }
+
+    #[test]
+    fn agent_guard_error_json_carries_structured_peer_fields() {
+        let session = sample_peer();
+        let json = agent_guard_error_json("pane 'worker' is Claude session 'skilleval-c0' (idle)", &session, 0);
+        let value: serde_json::Value = serde_json::from_str(&json).unwrap();
+        assert_eq!(value["peer"], "skilleval-c0");
+        assert_eq!(value["peer_status"], "idle");
+        assert!(
+            value.get("session_id").is_none(),
+            "session_id is level >= 1: {value}"
+        );
+        assert!(value["error"].as_str().unwrap().contains("skilleval-c0"));
+    }
+
+    #[test]
+    fn agent_guard_error_json_level1_adds_session_id_and_peer_cwd() {
+        let session = sample_peer();
+        let json = agent_guard_error_json("guarded", &session, 1);
+        let value: serde_json::Value = serde_json::from_str(&json).unwrap();
+        assert_eq!(value["session_id"], "sid-42");
+        assert_eq!(value["peer_cwd"], "/home/u/agent-work");
+    }
+
+    #[test]
+    fn agent_guard_error_json_null_status_renders_as_null_not_omitted() {
+        let mut session = sample_peer();
+        session.status = None;
+        let json = agent_guard_error_json("guarded", &session, 0);
+        let value: serde_json::Value = serde_json::from_str(&json).unwrap();
+        assert!(value.get("peer_status").is_some_and(|v| v.is_null()));
     }
 }
