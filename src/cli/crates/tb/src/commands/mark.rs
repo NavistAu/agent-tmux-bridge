@@ -1,9 +1,9 @@
-use tb_core::output::{print_json, ClearResponse, ClearedMark, MarkResponse};
+use tb_core::output::{ClearResponse, ClearedMark, MarkResponse, OutputCtx, emit};
 use tb_core::pane;
 use tb_core::pane_id::PaneId;
 use tb_core::tmux;
 
-pub fn run_mark(name: &str, pane_id_arg: Option<&str>) {
+pub fn run_mark(name: &str, pane_id_arg: Option<&str>, ctx: &OutputCtx) {
     let pane = match pane_id_arg {
         Some(id) => match tmux::resolve_to_pane_id(id) {
             Ok(p) => p,
@@ -21,14 +21,17 @@ pub fn run_mark(name: &str, pane_id_arg: Option<&str>) {
         tb_core::output::print_error(&e.to_string());
     }
 
-    print_json(&MarkResponse {
-        status: "marked".to_string(),
-        name: name.to_string(),
-        pane_id: pane.to_string(),
-    });
+    emit(
+        &MarkResponse {
+            status: "marked".to_string(),
+            name: name.to_string(),
+            pane_id: pane.to_string(),
+        },
+        ctx,
+    );
 }
 
-pub fn run_unmark(name: Option<&str>) {
+pub fn run_unmark(name: Option<&str>, ctx: &OutputCtx) {
     let codeword = resolve_target_or_current(name);
 
     // Resolve pane id before unmarking (for the response)
@@ -40,14 +43,17 @@ pub fn run_unmark(name: Option<&str>) {
         tb_core::output::print_error(&e.to_string());
     }
 
-    print_json(&MarkResponse {
-        status: "unmarked".to_string(),
-        name: codeword,
-        pane_id,
-    });
+    emit(
+        &MarkResponse {
+            status: "unmarked".to_string(),
+            name: codeword,
+            pane_id,
+        },
+        ctx,
+    );
 }
 
-pub fn run_clear(ns: Option<&str>, all_ns: bool) {
+pub fn run_clear(ns: Option<&str>, all_ns: bool, ctx: &OutputCtx) {
     let panes = match pane::list_panes() {
         Ok(p) => p,
         Err(e) => tb_core::output::print_error(&e.to_string()),
@@ -66,13 +72,16 @@ pub fn run_clear(ns: Option<&str>, all_ns: bool) {
         }
     }
 
-    print_json(&ClearResponse {
-        status: "cleared".to_string(),
-        cleared,
-    });
+    emit(
+        &ClearResponse {
+            status: "cleared".to_string(),
+            cleared,
+        },
+        ctx,
+    );
 }
 
-pub fn run_prune(ns: Option<&str>, all_ns: bool) {
+pub fn run_prune(ns: Option<&str>, all_ns: bool, ctx: &OutputCtx) {
     let panes = match pane::list_panes() {
         Ok(p) => p,
         Err(e) => tb_core::output::print_error(&e.to_string()),
@@ -95,10 +104,13 @@ pub fn run_prune(ns: Option<&str>, all_ns: bool) {
         }
     }
 
-    print_json(&ClearResponse {
-        status: "pruned".to_string(),
-        cleared: pruned,
-    });
+    emit(
+        &ClearResponse {
+            status: "pruned".to_string(),
+            cleared: pruned,
+        },
+        ctx,
+    );
 }
 
 /// Look up the `PaneId` of the current pane via $TMUX_PANE.

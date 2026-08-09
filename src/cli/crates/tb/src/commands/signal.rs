@@ -1,8 +1,8 @@
-use tb_core::output::{print_json, SignalResponse};
+use tb_core::output::{OutputCtx, SignalResponse, emit};
 use tb_core::pane;
 use tb_core::tmux;
 
-pub fn run(target: &str, key: &str, force: bool, plain: bool) {
+pub fn run(target: &str, key: &str, force: bool, ctx: &OutputCtx) {
     let (pane_id, info) = match pane::resolve_target(target, force) {
         Ok(r) => r,
         Err(e) => tb_core::output::print_error(&e.to_string()),
@@ -12,13 +12,12 @@ pub fn run(target: &str, key: &str, force: bool, plain: bool) {
         tb_core::output::print_error(&e.to_string());
     }
 
-    if plain {
-        println!("sent {} to {}", key, info.id);
-    } else {
-        print_json(&SignalResponse {
+    emit(
+        &SignalResponse {
             status: "sent".to_string(),
             pane: info,
             key: key.to_string(),
-        });
-    }
+        },
+        ctx,
+    );
 }

@@ -1,8 +1,8 @@
-use tb_core::output::{emit, FindMatch, FindResponse};
+use tb_core::output::{emit, FindMatch, FindResponse, OutputCtx};
 use tb_core::pane;
 use tb_core::tmux;
 
-pub fn run(pattern: &str, plain: bool, report: bool) {
+pub fn run(pattern: &str, ctx: &OutputCtx) {
     let panes = match pane::list_panes() {
         Ok(p) => p,
         Err(e) => tb_core::output::print_error(&e.to_string()),
@@ -26,16 +26,5 @@ pub fn run(pattern: &str, plain: bool, report: bool) {
         }
     }
 
-    if plain {
-        for m in &matches {
-            println!(
-                "{}  ({})\n  > {}",
-                m.pane.id,
-                m.pane.name.as_deref().unwrap_or("-"),
-                m.matched_line
-            );
-        }
-    } else {
-        emit(&FindResponse { matches }, report);
-    }
+    emit(&FindResponse { matches }, ctx);
 }

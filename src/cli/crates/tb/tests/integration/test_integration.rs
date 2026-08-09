@@ -16,10 +16,14 @@ use crate::docker::*;
 fn test_integration_run_exit_code_no_sentinel() {
     let results = docker_test(&[
         TestStep::Tcb(&["mark", "integ-run", "--pane", "$PANE1"]),
-        TestStep::Tcb(&["send", "integ-run", "source <(/usr/local/bin/tb init --bash)"]),
+        TestStep::Tcb(&[
+            "send",
+            "integ-run",
+            "source <(/usr/local/bin/tb init --bash)",
+        ]),
         TestStep::Sleep(500),
-        TestStep::Tcb(&["run", "integ-run", "false"]),
-        TestStep::Tcb(&["read", "integ-run", "--lines", "50"]),
+        TestStep::Tcb(&["run", "integ-run", "false", "--format", "json"]),
+        TestStep::Tcb(&["read", "integ-run", "--lines", "50", "--format", "json"]),
     ]);
 
     // mark
@@ -29,10 +33,16 @@ fn test_integration_run_exit_code_no_sentinel() {
     // run false — tb itself succeeds; the pane command failed
     results[2].assert_success();
     let run_json = results[2].json();
-    assert_eq!(run_json["status"], "completed");
+    // `run`'s status is hidden — hardcoded "completed" and gated out (spec
+    // verification criterion 1).
+    assert!(
+        run_json.get("status").is_none(),
+        "status hidden (always completed)"
+    );
     assert_eq!(
         run_json["exit_code"], 1,
-        "`false` exits 1, got: {:?}", run_json["exit_code"]
+        "`false` exits 1, got: {:?}",
+        run_json["exit_code"]
     );
     let diff = run_json["diff"].as_str().unwrap_or("");
     assert!(
@@ -69,16 +79,24 @@ fn test_integration_prompt_command_coexistence() {
     let results = docker_test(&[
         TestStep::Tcb(&["mark", "integ-coex", "--pane", "$PANE1"]),
         // Install a PROMPT_COMMAND before sourcing integration
-        TestStep::Tcb(&["send", "integ-coex", "export PROMPT_COMMAND='echo PRE_EXISTING_MARK'"]),
+        TestStep::Tcb(&[
+            "send",
+            "integ-coex",
+            "export PROMPT_COMMAND='echo PRE_EXISTING_MARK'",
+        ]),
         TestStep::Sleep(200),
         // Now source the integration — it should prepend, not replace
-        TestStep::Tcb(&["send", "integ-coex", "source <(/usr/local/bin/tb init --bash)"]),
+        TestStep::Tcb(&[
+            "send",
+            "integ-coex",
+            "source <(/usr/local/bin/tb init --bash)",
+        ]),
         TestStep::Sleep(500),
         // Run a command — PROMPT_COMMAND fires after the command completes
         // (at the next prompt), so both _tb_precmd and the user's echo fire
-        TestStep::Tcb(&["run", "integ-coex", "true"]),
+        TestStep::Tcb(&["run", "integ-coex", "true", "--format", "json"]),
         // Read pane — should contain PRE_EXISTING_MARK from user's PROMPT_COMMAND
-        TestStep::Tcb(&["read", "integ-coex", "--lines", "50"]),
+        TestStep::Tcb(&["read", "integ-coex", "--lines", "50", "--format", "json"]),
     ]);
 
     // mark
@@ -122,12 +140,12 @@ fn test_integration_async_missed_edge() {
         TestStep::Tcb(&["mark", "iasync", "--pane", "$PANE1"]),
         TestStep::Tcb(&["send", "iasync", "source <(/usr/local/bin/tb init --bash)"]),
         TestStep::Sleep(500),
-        // Capture handle: tb start returns JSON with .handle
-        TestStep::Shell("HANDLE=$(/usr/local/bin/tb start iasync 'false' | jq -r .handle)"),
+        // Capture handle: tb start's text output is the bare handle (spec §3).
+        TestStep::Shell("HANDLE=$(/usr/local/bin/tb start iasync 'false')"),
         // `false` completes nearly instantly — give the pane's precmd hook a
         // moment to publish @tb_done_<nonce> before await is called.
         TestStep::Sleep(500),
-        TestStep::Tcb(&["await", "$HANDLE", "--timeout", "30"]),
+        TestStep::Tcb(&["await", "$HANDLE", "--timeout", "30", "--format", "json"]),
     ]);
 
     // mark
@@ -137,13 +155,16 @@ fn test_integration_async_missed_edge() {
     // await result
     results[2].assert_success();
     let json = results[2].json();
-    assert_eq!(json["status"], "completed");
+    // status is hidden here too — the completed run hides it (spec's
+    // run-family gate); exit_code is the branch-worthy field.
+    assert!(json.get("status").is_none(), "status hidden when completed");
     assert!(
         json.get("exit_code").is_some(),
         "await on integrated command must include exit_code"
     );
     assert_ne!(
         json["exit_code"], 0,
-        "`false` exits non-zero, got exit_code: {:?}", json["exit_code"]
+        "`false` exits non-zero, got exit_code: {:?}",
+        json["exit_code"]
     );
 }

@@ -4,8 +4,10 @@ use crate::docker::*;
 fn test_await_blocks_until_completion() {
     let results = docker_test(&[
         TestStep::Tcb(&["mark", "test-await-blk", "--pane", "$PANE1"]),
-        TestStep::Shell("HANDLE=$(/usr/local/bin/tb start test-await-blk 'sleep 2 && echo await_done' | jq -r .handle)"),
-        TestStep::Tcb(&["await", "$HANDLE", "--timeout", "30"]),
+        TestStep::Shell(
+            "HANDLE=$(/usr/local/bin/tb start test-await-blk 'sleep 2 && echo await_done')",
+        ),
+        TestStep::Tcb(&["await", "$HANDLE", "--timeout", "30", "--format", "json"]),
     ]);
 
     results[0].assert_success();
@@ -17,9 +19,16 @@ fn test_await_blocks_until_completion() {
         results[1].elapsed_ms
     );
 
+    // RunResponse's status is suppressed when it equals "completed" (spec's
+    // run-family gate — see output.rs's status-field-family comment), so a
+    // normal completion carries no status field; exit_code/diff are what a
+    // caller branches on.
     let json = results[1].json();
-    assert_eq!(json["status"], "completed");
-    let diff = json["diff"].as_str().expect("completed await should have diff");
+    assert!(json.get("status").is_none(), "status hidden when completed");
+    assert_eq!(json["exit_code"], 0);
+    let diff = json["diff"]
+        .as_str()
+        .expect("completed await should have diff");
     assert!(
         diff.contains("await_done"),
         "diff should contain await_done, got: {diff}"
@@ -30,7 +39,7 @@ fn test_await_blocks_until_completion() {
 fn test_await_already_completed() {
     let results = docker_test(&[
         TestStep::Tcb(&["mark", "test-await-cached", "--pane", "$PANE1"]),
-        TestStep::Shell("HANDLE=$(/usr/local/bin/tb start test-await-cached 'echo cached_result' | jq -r .handle)"),
+        TestStep::Shell("HANDLE=$(/usr/local/bin/tb start test-await-cached 'echo cached_result')"),
         // Wait for completion
         TestStep::Sleep(5000),
         // First poll seeds snapshot
@@ -39,15 +48,18 @@ fn test_await_already_completed() {
         // Second poll detects completion
         TestStep::Shell("/usr/local/bin/tb poll $HANDLE > /dev/null 2>&1"),
         // Await should return quickly with cached result
-        TestStep::Tcb(&["await", "$HANDLE", "--timeout", "30"]),
+        TestStep::Tcb(&["await", "$HANDLE", "--timeout", "30", "--format", "json"]),
     ]);
 
     results[0].assert_success();
     results[1].assert_success();
 
     let json = results[1].json();
-    assert_eq!(json["status"], "completed");
-    assert!(json["diff"].as_str().is_some(), "completed await should have diff");
+    assert_eq!(json["exit_code"], 0);
+    assert!(
+        json["diff"].as_str().is_some(),
+        "completed await should have diff"
+    );
 
     assert!(
         results[1].elapsed_ms < 25000,
@@ -60,20 +72,24 @@ fn test_await_already_completed() {
 fn test_cancel_running_command() {
     let results = docker_test(&[
         TestStep::Tcb(&["mark", "test-cancel-run", "--pane", "$PANE1"]),
-        TestStep::Shell("HANDLE=$(/usr/local/bin/tb start test-cancel-run 'sleep 60' | jq -r .handle)"),
+        TestStep::Shell("HANDLE=$(/usr/local/bin/tb start test-cancel-run 'sleep 60')"),
         TestStep::Sleep(500),
-        TestStep::Tcb(&["cancel", "$HANDLE"]),
-        TestStep::Tcb(&["poll", "$HANDLE"]),
+        TestStep::Tcb(&["cancel", "$HANDLE", "--format", "json"]),
+        TestStep::Tcb(&["poll", "$HANDLE", "--format", "json"]),
     ]);
 
     results[0].assert_success();
-    // cancel
+    // cancel — CancelResponse reports status unconditionally (every producer
+    // is genuine state, unlike run/await's constant-vs-variable split).
     results[1].assert_success();
     let cancel_json = results[1].json();
     assert_eq!(cancel_json["status"], "cancelled");
-    assert!(cancel_json.get("diff").is_some(), "cancel should have diff field");
+    assert!(
+        cancel_json.get("diff").is_some(),
+        "cancel should have diff field"
+    );
 
-    // poll after cancel
+    // poll after cancel — PollResponse also reports status unconditionally.
     results[2].assert_success();
     let poll_json = results[2].json();
     assert_eq!(poll_json["status"], "cancelled");
@@ -82,27 +98,26 @@ fn test_cancel_running_command() {
 #[test]
 fn test_async_reports_exit_code() {
     // Verify that await on a failed command surfaces exit_code in the response.
-    // Handle is threaded via TestStep::Shell so $HANDLE persists across steps.
     let results = docker_test(&[
         TestStep::Tcb(&["mark", "async-rc", "--pane", "$PANE1"]),
-        TestStep::Shell("HANDLE=$(/usr/local/bin/tb start async-rc 'false' | jq -r .handle)"),
-        TestStep::Tcb(&["await", "$HANDLE", "--timeout", "30"]),
+        TestStep::Shell("HANDLE=$(/usr/local/bin/tb start async-rc 'false')"),
+        TestStep::Tcb(&["await", "$HANDLE", "--timeout", "30", "--format", "json"]),
     ]);
 
     results[0].assert_success();
     results[1].assert_success();
 
     let json = results[1].json();
-    assert_eq!(json["status"], "completed");
-    assert!(json.get("exit_code").is_some(), "await result should include exit_code");
+    assert!(
+        json.get("exit_code").is_some(),
+        "await result should include exit_code"
+    );
     assert_ne!(json["exit_code"], 0, "`false` exits non-zero");
 }
 
 #[test]
 fn test_cancel_nonexistent_handle() {
-    let results = docker_tb_test(&[
-        &["cancel", "nonexistent-handle-99999"],
-    ]);
+    let results = docker_tb_test(&[&["cancel", "nonexistent-handle-99999"]]);
 
     results[0].assert_failure();
     let stderr = &results[0].stderr;
@@ -116,24 +131,37 @@ fn test_cancel_nonexistent_handle() {
 fn test_run_still_works_after_refactor() {
     let results = docker_tb_test(&[
         &["mark", "test-run-compat", "--pane", "$PANE1"],
-        &["run", "test-run-compat", "echo compat_check"],
+        &[
+            "run",
+            "test-run-compat",
+            "echo compat_check",
+            "--format",
+            "json",
+        ],
     ]);
 
     results[0].assert_success();
     results[1].assert_success();
 
     let json = results[1].json();
-    assert_eq!(json["status"], "completed");
+    // `run`'s status is hardcoded "completed" and hidden by the value-gate
+    // (spec verification criterion 1: level 0 is exit_code + diff only).
+    assert!(
+        json.get("status").is_none(),
+        "status hidden (always completed)"
+    );
     let diff = json["diff"].as_str().unwrap();
     assert!(
         diff.contains("compat_check"),
         "diff should contain compat_check, got: {diff}"
     );
-    assert!(json.get("diff").is_some(), "should have diff field");
     assert!(json.get("before").is_none(), "before omitted by default");
     assert!(json.get("after").is_none(), "after omitted by default");
-    assert!(json.get("elapsed").is_some(), "should have elapsed field");
+    assert!(json.get("elapsed").is_none(), "elapsed is level-3 only");
     assert_eq!(json["exit_code"], 0, "echo succeeds -> exit_code 0");
-    assert!(json.get("mode").is_none(), "should NOT have mode field");
-    assert!(json.get("output").is_none(), "should NOT have output field");
+    assert!(
+        json.get("command").is_none(),
+        "no command echo (caller supplied it)"
+    );
+    assert!(json.get("pane").is_none(), "no pane object below level 3");
 }

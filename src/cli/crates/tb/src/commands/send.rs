@@ -1,5 +1,5 @@
 use tb_core::capture::strip_ansi;
-use tb_core::output::{emit, SendResponse};
+use tb_core::output::{emit, OutputCtx, SendResponse};
 use tb_core::pane;
 use tb_core::tmux;
 
@@ -7,23 +7,19 @@ use tb_core::tmux;
 /// Matches `tb read`'s default window — enough to see a dialog/prompt.
 const BEFORE_LINES: u32 = 50;
 
-pub fn run(target: &str, text: &str, no_enter: bool, force: bool, plain: bool, report: bool) {
+pub fn run(target: &str, text: &str, no_enter: bool, force: bool, ctx: &OutputCtx) {
     let (pane_id, info) = match pane::resolve_target(target, force) {
         Ok(r) => r,
         Err(e) => tb_core::output::print_error(&e.to_string()),
     };
 
-    // Capture the pre-send screen ONLY when we will emit JSON. In --plain the
-    // snapshot is unused, and capturing there would let `tb send --plain` start
-    // failing before it sends (Codex SF3 — a behavior change for plain mode).
     // Captured before the send so it reflects the pane the text lands in.
-    let before: String = if plain {
-        String::new() // unused on the plain branch (we don't emit JSON there)
-    } else {
-        match tmux::capture_pane(&pane_id, BEFORE_LINES) {
-            Ok(c) => strip_ansi(&c),
-            Err(e) => tb_core::output::print_error(&e.to_string()),
-        }
+    // `SendResponse.before` is a plain `String` (not `Option`), so it is
+    // always captured regardless of format/level — `Render` decides whether
+    // it is shown (`payload` only surfaces it at level >= 1).
+    let before = match tmux::capture_pane(&pane_id, BEFORE_LINES) {
+        Ok(c) => strip_ansi(&c),
+        Err(e) => tb_core::output::print_error(&e.to_string()),
     };
 
     if let Err(e) = tmux::send_keys(&pane_id, text, true) {
@@ -36,16 +32,12 @@ pub fn run(target: &str, text: &str, no_enter: bool, force: bool, plain: bool, r
         }
     }
 
-    if plain {
-        println!("sent to {}", info.id);
-    } else {
-        emit(
-            &SendResponse {
-                status: "sent".to_string(),
-                pane: info,
-                before,
-            },
-            report,
-        );
-    }
+    emit(
+        &SendResponse {
+            status: "sent".to_string(),
+            pane: info,
+            before,
+        },
+        ctx,
+    );
 }

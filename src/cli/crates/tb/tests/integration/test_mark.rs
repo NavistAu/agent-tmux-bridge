@@ -5,8 +5,8 @@ fn test_mark_output_is_pure_json() {
     let results = docker_test(&[
         // Clean up any stale codeword
         TestStep::Shell("/usr/local/bin/tb unmark jsontest 2>/dev/null || true"),
-        TestStep::Tcb(&["mark", "jsontest", "--pane", "$PANE1"]),
-        TestStep::Tcb(&["unmark", "jsontest"]),
+        TestStep::Tcb(&["mark", "jsontest", "--pane", "$PANE1", "--format", "json"]),
+        TestStep::Tcb(&["unmark", "jsontest", "--format", "json"]),
     ]);
 
     // Mark
@@ -31,10 +31,10 @@ fn test_mark_output_is_pure_json() {
 #[test]
 fn test_mark_and_unmark() {
     let results = docker_test(&[
-        TestStep::Tcb(&["mark", "infra", "--pane", "$PANE1"]),
-        TestStep::Tcb(&["list"]),
+        TestStep::Tcb(&["mark", "infra", "--pane", "$PANE1", "--format", "json"]),
+        TestStep::Tcb(&["list", "--format", "json"]),
         TestStep::Tcb(&["unmark", "infra"]),
-        TestStep::Tcb(&["list"]),
+        TestStep::Tcb(&["list", "--format", "json"]),
     ]);
 
     // Mark
@@ -68,11 +68,17 @@ fn test_mark_and_unmark() {
 #[test]
 fn test_unmark_without_name_uses_current_pane() {
     let results = docker_test(&[
-        // Mark current pane (shell runs inside PANE1 via $TMUX_PANE)
+        // The docker test harness runs `tb` from the container's outer shell,
+        // not from inside a tmux pane, so $TMUX_PANE is never set by tmux
+        // itself here. Export it to PANE1's real %N id (tmux always uses the
+        // %N form for $TMUX_PANE) so `mark`/`unmark` with no --pane/target can
+        // resolve "current pane" the way they would inside a real tmux client.
+        TestStep::Shell("export TMUX_PANE=$(tmux display-message -p -t $PANE1 '#{pane_id}')"),
+        // Mark current pane (relies on the exported $TMUX_PANE above)
         TestStep::Tcb(&["mark", "self-test"]),
         // Unmark with no argument — should fall back to current pane
-        TestStep::Tcb(&["unmark"]),
-        TestStep::Tcb(&["list"]),
+        TestStep::Tcb(&["unmark", "--format", "json"]),
+        TestStep::Tcb(&["list", "--format", "json"]),
     ]);
 
     results[0].assert_success();
@@ -95,8 +101,8 @@ fn test_clear_removes_all_marks() {
     let results = docker_test(&[
         TestStep::Tcb(&["mark", "one", "--pane", "$PANE1"]),
         TestStep::Tcb(&["mark", "two", "--pane", "$PANE2"]),
-        TestStep::Tcb(&["clear"]),
-        TestStep::Tcb(&["list"]),
+        TestStep::Tcb(&["clear", "--format", "json"]),
+        TestStep::Tcb(&["list", "--format", "json"]),
     ]);
 
     results[0].assert_success();
@@ -110,15 +116,18 @@ fn test_clear_removes_all_marks() {
     results[3].assert_success();
     let list = results[3].json();
     let panes = list["panes"].as_array().unwrap();
-    assert!(panes.is_empty(), "list should be empty after clear: {panes:?}");
+    assert!(
+        panes.is_empty(),
+        "list should be empty after clear: {panes:?}"
+    );
 }
 
 #[test]
 fn test_prune_is_noop_when_all_panes_live() {
     let results = docker_test(&[
         TestStep::Tcb(&["mark", "alive", "--pane", "$PANE1"]),
-        TestStep::Tcb(&["prune"]),
-        TestStep::Tcb(&["list"]),
+        TestStep::Tcb(&["prune", "--format", "json"]),
+        TestStep::Tcb(&["list", "--format", "json"]),
     ]);
 
     results[0].assert_success();
@@ -147,6 +156,7 @@ fn test_mark_duplicate_codeword_fails() {
     results[1].assert_failure();
     assert!(
         results[1].stderr.contains("already in use"),
-        "should mention codeword conflict: {}", results[1].stderr
+        "should mention codeword conflict: {}",
+        results[1].stderr
     );
 }

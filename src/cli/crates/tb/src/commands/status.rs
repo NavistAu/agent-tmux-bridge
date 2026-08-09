@@ -1,9 +1,9 @@
-use tb_core::output::{emit, StatusResponse};
+use tb_core::output::{emit, OutputCtx, StatusResponse};
 use tb_core::pane;
 use tb_core::pane_kind::{detect_full, PaneKind};
 use tb_core::vault;
 
-pub fn run(target: &str, force: bool, plain: bool, report: bool) {
+pub fn run(target: &str, force: bool, ctx: &OutputCtx) {
     let (pane_id, info) = match pane::resolve_target(target, force) {
         Ok(r) => r,
         Err(e) => tb_core::output::print_error(&e.to_string()),
@@ -30,31 +30,11 @@ pub fn run(target: &str, force: bool, plain: bool, report: bool) {
         None
     };
 
-    if plain {
-        println!("pane: {} ({})", info.id, info.name.as_deref().unwrap_or("-"));
-        println!("host: {}", info.host);
-        println!("cwd:  {}", info.cwd);
-        println!("cmd:  {}", info.cmd);
-        println!(
-            "lock: {}",
-            info.locked.as_deref().unwrap_or("none")
-        );
-        println!("kind: {kind_str}");
-        if let Some(ref t) = ssh_target {
-            println!("ssh:  {t}");
-        }
-        println!("vault: {}", if vault_running { "running" } else { "stopped" });
-        if !secrets_available.is_empty() {
-            println!("secrets: {}", secrets_available.join(", "));
-        }
-    } else {
-        emit(&StatusResponse {
-            pane: info,
-            screen: "normal".to_string(),
-            kind: kind_str,
-            ssh_target,
-            vault_running,
-            secrets_available,
-        }, report);
-    }
+    emit(&StatusResponse {
+        pane: info,
+        kind: kind_str,
+        ssh_target,
+        vault_running,
+        secrets_available,
+    }, ctx);
 }

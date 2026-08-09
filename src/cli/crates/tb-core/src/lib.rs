@@ -7,6 +7,7 @@ pub mod pane;
 pub mod pane_id;
 pub mod pane_kind;
 pub mod probe;
+pub mod render;
 pub mod report;
 pub mod sentinel;
 pub mod tmux;
