@@ -1,11 +1,13 @@
 use crate::error::Result;
 use crate::pane_id::PaneId;
+use crate::session::{self, Session};
 use crate::tmux;
 use serde::{Deserialize, Serialize};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum PaneKind {
+    Agent,
     Shell,
     Ssh,
     Repl,
@@ -20,6 +22,7 @@ impl PaneKind {
     /// goes through this rather than round-tripping via `serde_json`.
     pub fn as_str(&self) -> &'static str {
         match self {
+            PaneKind::Agent => "agent",
             PaneKind::Shell => "shell",
             PaneKind::Ssh => "ssh",
             PaneKind::Repl => "repl",
@@ -61,6 +64,12 @@ pub fn is_ssh_cmd(cmd: &str) -> bool {
 
 /// Classify a pane from its foreground command and screen flags.
 /// Precedence: tui > ssh > shell > repl > unknown.
+///
+/// Does **not** classify `Agent` — that requires resolving the pane against
+/// the Claude session registry, which is I/O (`session::resolve_peer`) and
+/// therefore deliberately kept out of this function. Callers that need the
+/// full `agent > tui > ssh > shell > repl > unknown` precedence apply
+/// `agent_kind_from` on top of this result (see `detect_full` below).
 pub fn classify(cmd: &str, alternate_on: bool, pane_in_mode: bool) -> PaneKind {
     if alternate_on || pane_in_mode {
         return PaneKind::Tui;
@@ -78,6 +87,24 @@ pub fn classify(cmd: &str, alternate_on: bool, pane_in_mode: bool) -> PaneKind {
     PaneKind::Unknown
 }
 
+/// Upgrade `kind` to `Agent` when `resolved` is `Some` — i.e. when the pane
+/// has a live Claude session in the registry. Never a downgrade: a pane
+/// that resolves to nothing keeps whatever `classify` already gave it. Pure
+/// decision logic, split from the I/O (`session::resolve_peer`) that
+/// produces `resolved`, so it is unit-testable with a hand-built `Session`
+/// fixture rather than real env vars or fixture files. A Claude pane may or
+/// may not set `alternate_on` (so may or may not classify `Tui` first) —
+/// this upgrade runs regardless of what `kind` already is, which is what
+/// makes `agent` outrank every other kind, not just `tui`, in the full
+/// `agent > tui > ssh > shell > repl > unknown` precedence.
+pub fn agent_kind_from(kind: PaneKind, resolved: Option<&Session>) -> PaneKind {
+    if resolved.is_some() {
+        PaneKind::Agent
+    } else {
+        kind
+    }
+}
+
 /// Parse the `cmd|alt|mode` line produced by `detect_full`'s tmux query.
 fn parse_detect_fields(raw: &str) -> (String, bool, bool) {
     let parts: Vec<&str> = raw.trim().split('|').collect();
@@ -90,6 +117,11 @@ fn parse_detect_fields(raw: &str) -> (String, bool, bool) {
 /// Read the pane's foreground command + screen flags and classify.
 /// Returns `(kind, normalized_command)` — the command is needed by callers
 /// to pick shell syntax (fish vs POSIX).
+///
+/// Applies the `Agent` upgrade (`agent_kind_from`) on top of `classify`'s
+/// result: `session::resolve_peer`'s directory scan is cached for the
+/// process (see `session.rs`), so this costs at most one extra registry
+/// read across a whole `tb` invocation, not one per call.
 pub fn detect_full(pane: &PaneId) -> Result<(PaneKind, String)> {
     let raw = tmux::tmux_cmd(&[
         "display-message",
@@ -99,7 +131,9 @@ pub fn detect_full(pane: &PaneId) -> Result<(PaneKind, String)> {
         "#{pane_current_command}|#{alternate_on}|#{pane_in_mode}",
     ])?;
     let (cmd, alt, mode) = parse_detect_fields(&raw);
-    Ok((classify(&cmd, alt, mode), normalize_cmd(&cmd)))
+    let kind = classify(&cmd, alt, mode);
+    let kind = agent_kind_from(kind, session::resolve_peer(pane).as_ref());
+    Ok((kind, normalize_cmd(&cmd)))
 }
 
 #[cfg(test)]
@@ -146,6 +180,7 @@ mod tests {
     #[test]
     fn as_str_matches_serde_rename() {
         for k in [
+            PaneKind::Agent,
             PaneKind::Shell,
             PaneKind::Ssh,
             PaneKind::Repl,
@@ -161,5 +196,61 @@ mod tests {
     fn parse_fields_handles_missing() {
         assert_eq!(parse_detect_fields("bash|1|0"), ("bash".into(), true, false));
         assert_eq!(parse_detect_fields("bash"), ("bash".into(), false, false));
+    }
+
+    // --- agent_kind_from: pure decision logic, no I/O involved ---
+
+    fn sample_session() -> Session {
+        Session {
+            name: "peer-1".to_string(),
+            status: Some("idle".to_string()),
+            session_id: "sid-1".to_string(),
+            kind: "interactive".to_string(),
+            cwd: "/home/u".to_string(),
+        }
+    }
+
+    #[test]
+    fn agent_requires_resolved_session() {
+        let session = sample_session();
+        assert_eq!(
+            agent_kind_from(PaneKind::Tui, Some(&session)),
+            PaneKind::Agent
+        );
+    }
+
+    #[test]
+    fn unresolved_keeps_prior_kind() {
+        assert_eq!(agent_kind_from(PaneKind::Tui, None), PaneKind::Tui);
+        assert_eq!(agent_kind_from(PaneKind::Shell, None), PaneKind::Shell);
+        assert_eq!(agent_kind_from(PaneKind::Unknown, None), PaneKind::Unknown);
+    }
+
+    #[test]
+    fn agent_upgrade_outranks_every_kind_not_just_tui() {
+        // A Claude pane may not set alternate_on, so a resolved session must
+        // upgrade to Agent regardless of what classify already produced —
+        // this is what makes the full precedence `agent > tui > ssh > shell
+        // > repl > unknown`, not just `agent > tui`.
+        let session = sample_session();
+        for kind in [
+            PaneKind::Ssh,
+            PaneKind::Shell,
+            PaneKind::Repl,
+            PaneKind::Unknown,
+        ] {
+            assert_eq!(agent_kind_from(kind, Some(&session)), PaneKind::Agent);
+        }
+    }
+
+    #[test]
+    fn classify_stays_pure_and_unaffected_by_agent_upgrade() {
+        // classify() itself takes no Session/PaneId and cannot see the
+        // registry — re-run its existing precedence tests as a guard
+        // against the agent step leaking into it.
+        assert_eq!(classify("ssh", true, false), PaneKind::Tui);
+        assert_eq!(classify("bash", false, false), PaneKind::Shell);
+        assert_eq!(classify("python", false, false), PaneKind::Repl);
+        assert_eq!(classify("sudo", false, false), PaneKind::Unknown);
     }
 }
