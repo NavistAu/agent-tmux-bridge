@@ -33,7 +33,9 @@
       ]
     },
     "status": { "kind": "shell", "host": "prod-01", "cwd": "/srv", "ssh_target": null, "vault_running": false },
+    "status_on_agent_pane": { "kind": "agent", "host": "prod-01", "cwd": "/srv", "ssh_target": null, "vault_running": false, "peer": "worker-3f", "peer_status": "idle" },
     "status_notes": "status is the one exception where host/cwd are level-0 fields, not level-3 — pane metadata is this command's whole purpose. secrets_available is level 1+. There is no screen field at any level — it was removed entirely; use tb read for the screen.",
+    "peer_notes": "peer and peer_status are level 0 and appear only when a Claude Code session resolved for the pane. peer is the name SendMessage takes — reach for SendMessage rather than send/read/run/start, which refuse on such a pane unless --force. session_id and peer_cwd are level 1+; peer_cwd is the session's directory and need not equal the pane's cwd. peer_status is an open string (idle, shell, waiting, …), not a closed set. A forced command's response carries peer too, except tb start in text format, which stays a bare handle.",
     "start": { "handle": "18ca0ac58bf25d66-221" },
     "start_notes": "handle only — no status, no command echo, no pane. In text format this is a bare line with no key= prefix at all, by design (see format.text above).",
     "poll": { "status": "running", "stabilized": true, "exit_code": null },
@@ -90,6 +92,6 @@
     "cwd": "current working directory",
     "cmd": "raw #{pane_current_command} — not authoritative for kind (see kind)",
     "locked": "lock reason, or null",
-    "kind": "shell | ssh | repl | tui | unknown"
+    "kind": "agent | shell | ssh | repl | tui | unknown — agent outranks every other kind and means a Claude Code session was resolved for this pane; a kind that is NOT agent means 'no session resolvable right now', not 'not a Claude pane'"
   }
 }
