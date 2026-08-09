@@ -320,14 +320,28 @@ fn main() {
             commands::send::run(&target, &text, no_enter, cli.force, &ctx)
         }
         Commands::Signal { target, key } => {
-            commands::signal::run(&target, &key, cli.force, cli.plain)
+            let ctx = output_ctx(cli.format, cli.plain, cli.v, cli.verbose, cli.report, false);
+            commands::signal::run(&target, &key, cli.force, &ctx)
         }
-        Commands::Mark { name, pane } => commands::mark::run_mark(&name, pane.as_deref()),
-        Commands::Unmark { name } => commands::mark::run_unmark(name.as_deref()),
-        Commands::Clear => commands::mark::run_clear(cli.ns.as_deref(), cli.all_ns),
-        Commands::Prune => commands::mark::run_prune(cli.ns.as_deref(), cli.all_ns),
+        Commands::Mark { name, pane } => {
+            let ctx = output_ctx(cli.format, cli.plain, cli.v, cli.verbose, cli.report, false);
+            commands::mark::run_mark(&name, pane.as_deref(), &ctx)
+        }
+        Commands::Unmark { name } => {
+            let ctx = output_ctx(cli.format, cli.plain, cli.v, cli.verbose, cli.report, false);
+            commands::mark::run_unmark(name.as_deref(), &ctx)
+        }
+        Commands::Clear => {
+            let ctx = output_ctx(cli.format, cli.plain, cli.v, cli.verbose, cli.report, false);
+            commands::mark::run_clear(cli.ns.as_deref(), cli.all_ns, &ctx)
+        }
+        Commands::Prune => {
+            let ctx = output_ctx(cli.format, cli.plain, cli.v, cli.verbose, cli.report, false);
+            commands::mark::run_prune(cli.ns.as_deref(), cli.all_ns, &ctx)
+        }
         Commands::Start { target, command } => {
-            commands::start::run(&target, &command, cli.force, cli.plain)
+            let ctx = output_ctx(cli.format, cli.plain, cli.v, cli.verbose, cli.report, false);
+            commands::start::run(&target, &command, cli.force, &ctx)
         }
         Commands::Poll { handle } => {
             let ctx = output_ctx(cli.format, cli.plain, cli.v, cli.verbose, cli.report, false);
@@ -343,34 +357,38 @@ fn main() {
         }
         Commands::Vault { action } => match action {
             VaultAction::Store { name, pane, ttl } => {
-                commands::vault::run_store(&name, &pane, ttl.as_deref(), cli.plain)
+                let ctx = output_ctx(cli.format, cli.plain, cli.v, cli.verbose, cli.report, false);
+                commands::vault::run_store(&name, &pane, ttl.as_deref(), &ctx)
             }
             VaultAction::Capture {
                 name,
                 pane,
                 prompt,
                 ttl,
-            } => commands::vault::run_capture(
-                &name,
-                &pane,
-                &prompt,
-                ttl.as_deref(),
-                cli.force,
-                cli.plain,
-            ),
-            VaultAction::Send { name, pane } => {
-                commands::vault::run_send(&name, &pane, cli.force, cli.plain)
+            } => {
+                let ctx = output_ctx(cli.format, cli.plain, cli.v, cli.verbose, cli.report, false);
+                commands::vault::run_capture(&name, &pane, &prompt, ttl.as_deref(), cli.force, &ctx)
             }
-            VaultAction::List => commands::vault::run_list(cli.plain),
+            VaultAction::Send { name, pane } => {
+                let ctx = output_ctx(cli.format, cli.plain, cli.v, cli.verbose, cli.report, false);
+                commands::vault::run_send(&name, &pane, cli.force, &ctx)
+            }
+            VaultAction::List => {
+                let ctx = output_ctx(cli.format, cli.plain, cli.v, cli.verbose, cli.report, true);
+                commands::vault::run_list(&ctx)
+            }
             VaultAction::Purge { name, all } => {
-                commands::vault::run_purge(name.as_deref(), all, cli.plain)
+                let ctx = output_ctx(cli.format, cli.plain, cli.v, cli.verbose, cli.report, false);
+                commands::vault::run_purge(name.as_deref(), all, &ctx)
             }
         },
         Commands::Probe { target, key, normal } => {
-            commands::probe::probe(&target, cli.force, Some(key), normal);
+            let ctx = output_ctx(cli.format, cli.plain, cli.v, cli.verbose, cli.report, false);
+            commands::probe::probe(&target, cli.force, Some(key), normal, &ctx);
         }
         Commands::Mode { target } => {
-            commands::mode::mode(&target, cli.force);
+            let ctx = output_ctx(cli.format, cli.plain, cli.v, cli.verbose, cli.report, false);
+            commands::mode::mode(&target, cli.force, &ctx);
         }
         Commands::Run {
             target,

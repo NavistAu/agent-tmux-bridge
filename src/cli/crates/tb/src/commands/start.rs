@@ -1,9 +1,9 @@
 use tb_core::capture;
 use tb_core::handle::Handle;
-use tb_core::output::{print_json, StartResponse};
+use tb_core::output::{OutputCtx, StartResponse, emit};
 use tb_core::pane;
 
-pub fn run(target: &str, command: &str, force: bool, plain: bool) {
+pub fn run(target: &str, command: &str, force: bool, ctx: &OutputCtx) {
     // Reap any handles orphaned by a prior tmux server restart. Safe to
     // ignore errors — gc is a best-effort cleanup.
     let _ = Handle::gc_stale();
@@ -18,14 +18,13 @@ pub fn run(target: &str, command: &str, force: bool, plain: bool) {
         Err(e) => tb_core::output::print_error(&e.to_string()),
     };
 
-    if plain {
-        println!("{}", handle.id);
-    } else {
-        print_json(&StartResponse {
+    emit(
+        &StartResponse {
             handle: handle.id,
             status: "running".to_string(),
             pane: info,
             command: command.to_string(),
-        });
-    }
+        },
+        ctx,
+    );
 }

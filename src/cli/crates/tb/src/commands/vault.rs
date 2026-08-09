@@ -1,6 +1,9 @@
 use std::io::Read;
 
-use tb_core::output::{print_error, print_json};
+use tb_core::output::{
+    OutputCtx, VaultCaptureResponse, VaultListResponse, VaultPurgeResponse, VaultSendResponse,
+    VaultStoreResponse, emit, print_error,
+};
 use tb_core::pane;
 use tb_core::vault;
 
@@ -62,7 +65,7 @@ pub fn parse_ttl(s: &str) -> Result<u64, String> {
     Ok(total)
 }
 
-pub fn run_store(name: &str, panes: &[String], ttl: Option<&str>, plain: bool) {
+pub fn run_store(name: &str, panes: &[String], ttl: Option<&str>, ctx: &OutputCtx) {
     let ttl_secs = ttl.map(|t| match parse_ttl(t) {
         Ok(n) => n,
         Err(e) => print_error(&e),
@@ -111,16 +114,15 @@ pub fn run_store(name: &str, panes: &[String], ttl: Option<&str>, plain: bool) {
         print_error(&e.to_string());
     }
 
-    if plain {
-        println!("stored: {name}");
-    } else {
-        print_json(&serde_json::json!({
-            "status": "stored",
-            "name": name,
-            "panes": pane_codewords,
-            "ttl_secs": ttl_secs,
-        }));
-    }
+    emit(
+        &VaultStoreResponse {
+            status: "stored".to_string(),
+            name: name.to_string(),
+            panes: pane_codewords,
+            ttl_secs,
+        },
+        ctx,
+    );
 }
 
 pub fn run_capture(
@@ -129,7 +131,7 @@ pub fn run_capture(
     prompt: &str,
     ttl: Option<&str>,
     force: bool,
-    plain: bool,
+    ctx: &OutputCtx,
 ) {
     let ttl_secs = ttl.map(|t| match parse_ttl(t) {
         Ok(n) => n,
@@ -162,17 +164,16 @@ pub fn run_capture(
         print_error(&e.to_string());
     }
 
-    if plain {
-        println!("captured: {name}");
-    } else {
-        print_json(&serde_json::json!({
-            "status": "captured",
-            "name": name,
-        }));
-    }
+    emit(
+        &VaultCaptureResponse {
+            status: "captured".to_string(),
+            name: name.to_string(),
+        },
+        ctx,
+    );
 }
 
-pub fn run_send(name: &str, pane_target: &str, force: bool, plain: bool) {
+pub fn run_send(name: &str, pane_target: &str, force: bool, ctx: &OutputCtx) {
     let (pane_id, _info) = match pane::resolve_target(pane_target, force) {
         Ok(r) => r,
         Err(e) => print_error(&e.to_string()),
@@ -188,62 +189,39 @@ pub fn run_send(name: &str, pane_target: &str, force: bool, plain: bool) {
         print_error(&e.to_string());
     }
 
-    if plain {
-        println!("sent: {name}");
-    } else {
-        print_json(&serde_json::json!({
-            "status": "sent",
-            "name": name,
-            "pane": pane_id,
-        }));
-    }
+    emit(
+        &VaultSendResponse {
+            status: "sent".to_string(),
+            name: name.to_string(),
+            pane: pane_id.to_string(),
+        },
+        ctx,
+    );
 }
 
-pub fn run_list(plain: bool) {
+pub fn run_list(ctx: &OutputCtx) {
     // Try to connect — if vault not running, return empty list
     let result = vault::VaultClient::connect().and_then(|mut c| c.list());
 
     match result {
-        Ok(secrets) => {
-            if plain {
-                if secrets.is_empty() {
-                    println!("(no secrets stored)");
-                } else {
-                    for s in &secrets {
-                        let ttl = s
-                            .ttl_secs
-                            .map(|t| format!("ttl={}s", t))
-                            .unwrap_or_else(|| "no-ttl".to_string());
-                        println!(
-                            "{} panes=[{}] {} age={}s",
-                            s.name,
-                            s.panes.join(","),
-                            ttl,
-                            s.age_secs,
-                        );
-                    }
-                }
-            } else {
-                print_json(&serde_json::json!({
-                    "secrets": secrets,
-                    "vault_running": true,
-                }));
-            }
-        }
-        Err(_) => {
-            if plain {
-                println!("(vault not running)");
-            } else {
-                print_json(&serde_json::json!({
-                    "secrets": [],
-                    "vault_running": false,
-                }));
-            }
-        }
+        Ok(secrets) => emit(
+            &VaultListResponse {
+                secrets,
+                vault_running: true,
+            },
+            ctx,
+        ),
+        Err(_) => emit(
+            &VaultListResponse {
+                secrets: vec![],
+                vault_running: false,
+            },
+            ctx,
+        ),
     }
 }
 
-pub fn run_purge(name: Option<&str>, all: bool, plain: bool) {
+pub fn run_purge(name: Option<&str>, all: bool, ctx: &OutputCtx) {
     // Connect — error if not running
     let mut client = match vault::VaultClient::connect() {
         Ok(c) => c,
@@ -254,26 +232,24 @@ pub fn run_purge(name: Option<&str>, all: bool, plain: bool) {
         if let Err(e) = client.purge_all() {
             print_error(&e.to_string());
         }
-        if plain {
-            println!("purged all secrets");
-        } else {
-            print_json(&serde_json::json!({
-                "status": "purged",
-                "target": "all",
-            }));
-        }
+        emit(
+            &VaultPurgeResponse {
+                status: "purged".to_string(),
+                target: "all".to_string(),
+            },
+            ctx,
+        );
     } else if let Some(n) = name {
         if let Err(e) = client.purge(n.to_string()) {
             print_error(&e.to_string());
         }
-        if plain {
-            println!("purged: {n}");
-        } else {
-            print_json(&serde_json::json!({
-                "status": "purged",
-                "name": n,
-            }));
-        }
+        emit(
+            &VaultPurgeResponse {
+                status: "purged".to_string(),
+                target: n.to_string(),
+            },
+            ctx,
+        );
     } else {
         print_error("specify a secret name or --all");
     }

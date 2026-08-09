@@ -471,12 +471,47 @@ pub struct SignalResponse {
     pub key: String,
 }
 
+/// `signal` is not in spec §2's table (that table predates this impl). Its
+/// only decision scalar is `status` — level 0. `key` is caller-supplied to
+/// `tb signal <target> <key>` and is never echoed at any level, the same
+/// "caller already has it" reasoning as `run`'s dropped `command` echo and
+/// `poll`/`cancel`'s dropped `handle` echo (see the status-field family
+/// comment above `RunResponse`, though this is the echo case, not the
+/// status-visibility case that comment addresses). Level 3 adds the same six
+/// generic `PaneInfo` columns other single-pane responses add there; no
+/// `name`/`stable_id`, same "caller already named this pane" reason as
+/// `read`/`send`.
+impl Render for SignalResponse {
+    fn scalars(&self, level: u8) -> Vec<(&'static str, Scalar)> {
+        let mut scalars = vec![("status", Scalar::Str(self.status.clone()))];
+        if level >= 3 {
+            extend_pane_metadata(&mut scalars, &self.pane);
+        }
+        scalars
+    }
+}
+
 /// Response from `tb mark`.
 #[derive(Debug, Serialize)]
 pub struct MarkResponse {
     pub status: String,
     pub name: String,
     pub pane_id: String,
+}
+
+/// Level 0 (and every level — spec §2's row for this family is just
+/// "`status` and the affected names", with no higher-verbosity row):
+/// `status`, `name`. `pane_id` stays on the struct for `--report`'s full
+/// spill but is never surfaced via `Render` — this response carries a bare
+/// id string, not a `PaneInfo`, so there is no established "level-3 full
+/// PaneInfo" rung for it to join.
+impl Render for MarkResponse {
+    fn scalars(&self, _level: u8) -> Vec<(&'static str, Scalar)> {
+        vec![
+            ("status", Scalar::Str(self.status.clone())),
+            ("name", Scalar::Str(self.name.clone())),
+        ]
+    }
 }
 
 /// Entry describing a single cleared/pruned mark.
@@ -491,6 +526,23 @@ pub struct ClearedMark {
 pub struct ClearResponse {
     pub status: String,
     pub cleared: Vec<ClearedMark>,
+}
+
+/// Level 0 (and only level, same reason as `MarkResponse`): `status`, plus
+/// `cleared` as a real `Scalar::List` of names — spec §2's "the affected
+/// names" — not the full `{name, pane_id}` objects `Serialize` produces for
+/// `--report`'s spill. Per-mark `pane_id` is available there but not via
+/// `Render`, same reasoning as `MarkResponse.pane_id`.
+impl Render for ClearResponse {
+    fn scalars(&self, _level: u8) -> Vec<(&'static str, Scalar)> {
+        vec![
+            ("status", Scalar::Str(self.status.clone())),
+            (
+                "cleared",
+                Scalar::List(self.cleared.iter().map(|c| c.name.clone()).collect()),
+            ),
+        ]
+    }
 }
 
 // Status-like field family. `RunResponse`, `StartResponse`, `PollResponse`,
@@ -783,6 +835,55 @@ pub struct ProbeResponse {
     pub injected_indicator: Option<String>,
 }
 
+/// `probe`/`mode` predate spec §2's table and are not in it. Both follow the
+/// same "decision scalars at level 0, diagnostic detail higher" principle
+/// the rest of the ladder uses — applied fresh here, since both commands are
+/// themselves diagnostic tools, so their level-0 set is deliberately still
+/// their core outcome rather than stripped to nothing.
+///
+/// Level 0: `calibrated`, `detected_mode`, `has_visible_indicator` — the
+/// three outcomes a caller scripting around `tb probe` branches on: did
+/// calibration succeed, what mode did the pane end in, and can mode be
+/// detected visually at all going forward. Level 1 adds `process` (which
+/// process's signature this calibrated) and `injected_indicator` (what, if
+/// anything, `tb` injected to force a visible cue) — identifying detail not
+/// needed for the immediate decision but wanted when debugging a
+/// calibration. Level 3 adds the raw `insert_signature`/`normal_signature`
+/// snapshots the calibration diffed (single-line captures — `probe::
+/// calibrate` takes `last_line` of each capture, not a full screen — so
+/// these are cheap enough to be scalars, not a `Payload::Body`) plus the
+/// same six generic `PaneInfo` columns other single-pane responses add
+/// there; no `name`/`stable_id`, same "caller already named this pane"
+/// reason as `read`/`send`.
+impl Render for ProbeResponse {
+    fn scalars(&self, level: u8) -> Vec<(&'static str, Scalar)> {
+        let mut scalars = vec![
+            ("calibrated", Scalar::Bool(self.calibrated)),
+            ("detected_mode", Scalar::Str(self.detected_mode.clone())),
+            (
+                "has_visible_indicator",
+                Scalar::Bool(self.has_visible_indicator),
+            ),
+        ];
+        if level >= 1 {
+            scalars.push(("process", Scalar::Str(self.process.clone())));
+            scalars.push(("injected_indicator", opt_cell(&self.injected_indicator)));
+        }
+        if level >= 3 {
+            scalars.push((
+                "insert_signature",
+                Scalar::Str(self.insert_signature.clone()),
+            ));
+            scalars.push((
+                "normal_signature",
+                Scalar::Str(self.normal_signature.clone()),
+            ));
+            extend_pane_metadata(&mut scalars, &self.pane);
+        }
+        scalars
+    }
+}
+
 /// Response from `tb mode`.
 #[derive(Debug, Serialize)]
 pub struct ModeResponse {
@@ -793,15 +894,182 @@ pub struct ModeResponse {
     pub no_indicator: bool,
 }
 
+/// Level 0: `mode`, `needs_calibration`, `no_indicator` — the outcome of
+/// checking vi mode plus the two flags explaining why `mode` might be
+/// `null` (no prior `tb probe`, or the process has no visible mode
+/// indicator at all), all of which a caller branches on immediately. Level
+/// 1 adds `process`. Level 3 adds the same six generic `PaneInfo` columns
+/// other single-pane responses add there; no `name`/`stable_id`, same
+/// reason as `read`/`send`/`probe`.
+impl Render for ModeResponse {
+    fn scalars(&self, level: u8) -> Vec<(&'static str, Scalar)> {
+        let mut scalars = vec![
+            ("mode", opt_cell(&self.mode)),
+            ("needs_calibration", Scalar::Bool(self.needs_calibration)),
+            ("no_indicator", Scalar::Bool(self.no_indicator)),
+        ];
+        if level >= 1 {
+            scalars.push(("process", Scalar::Str(self.process.clone())));
+        }
+        if level >= 3 {
+            extend_pane_metadata(&mut scalars, &self.pane);
+        }
+        scalars
+    }
+}
+
+/// Response from `tb vault store`.
+#[derive(Debug, Serialize)]
+pub struct VaultStoreResponse {
+    pub status: String,
+    pub name: String,
+    pub panes: Vec<String>,
+    pub ttl_secs: Option<u64>,
+}
+
+/// Level 0: `status`, `name`. `panes` is caller-supplied (`--pane` args to
+/// `tb vault store`) and, like `signal`'s `key`, is never echoed. `ttl_secs`
+/// is not caller-supplied verbatim — it is `tb`'s own parse of the `--ttl`
+/// string (`vault::parse_ttl`) into seconds — so unlike `panes` it joins at
+/// level 3 as confirmation of that computation rather than being dropped
+/// outright.
+impl Render for VaultStoreResponse {
+    fn scalars(&self, level: u8) -> Vec<(&'static str, Scalar)> {
+        let mut scalars = vec![
+            ("status", Scalar::Str(self.status.clone())),
+            ("name", Scalar::Str(self.name.clone())),
+        ];
+        if level >= 3 {
+            scalars.push(("panes", Scalar::List(self.panes.clone())));
+            scalars.push((
+                "ttl_secs",
+                match self.ttl_secs {
+                    Some(t) => Scalar::Int(t as i64),
+                    None => Scalar::Null,
+                },
+            ));
+        }
+        scalars
+    }
+}
+
+/// Response from `tb vault capture`.
+#[derive(Debug, Serialize)]
+pub struct VaultCaptureResponse {
+    pub status: String,
+    pub name: String,
+}
+
+/// Level 0 (and only level — the struct carries nothing else): `status`,
+/// `name`.
+impl Render for VaultCaptureResponse {
+    fn scalars(&self, _level: u8) -> Vec<(&'static str, Scalar)> {
+        vec![
+            ("status", Scalar::Str(self.status.clone())),
+            ("name", Scalar::Str(self.name.clone())),
+        ]
+    }
+}
+
+/// Response from `tb vault send`.
+#[derive(Debug, Serialize)]
+pub struct VaultSendResponse {
+    pub status: String,
+    pub name: String,
+    pub pane: String,
+}
+
+/// Level 0 (and only level): `status`, `name`, `pane` — unlike `signal`'s
+/// caller-supplied `key`, the resolved target pane is this command's whole
+/// point (which pane actually received the secret), so it is not dropped.
+impl Render for VaultSendResponse {
+    fn scalars(&self, _level: u8) -> Vec<(&'static str, Scalar)> {
+        vec![
+            ("status", Scalar::Str(self.status.clone())),
+            ("name", Scalar::Str(self.name.clone())),
+            ("pane", Scalar::Str(self.pane.clone())),
+        ]
+    }
+}
+
+/// Response from `tb vault list`.
+#[derive(Debug, Serialize)]
+pub struct VaultListResponse {
+    pub secrets: Vec<crate::vault::SecretInfo>,
+    pub vault_running: bool,
+}
+
+/// Level 0: `vault_running` scalar, plus a tabular `name`/`ttl`/`pane`
+/// payload (spec §2). `pane` is `Scalar::List`, not a comma-joined string —
+/// a secret can be associated with more than one pane (`SecretInfo.panes`),
+/// so it goes through the same typed-list channel `StatusResponse.
+/// secrets_available` does. `ttl` renders `Scalar::Null` for a secret with
+/// no TTL, not the string `"no-ttl"` the old ad-hoc plain branch printed —
+/// text/CSV's own idiom for absence, per `opt_cell`'s doc comment, applied
+/// here to a numeric field the same way. Level 3 adds an `age_secs` column.
+impl Render for VaultListResponse {
+    fn scalars(&self, _level: u8) -> Vec<(&'static str, Scalar)> {
+        vec![("vault_running", Scalar::Bool(self.vault_running))]
+    }
+
+    fn payload(&self, level: u8) -> Payload<'_> {
+        let verbose = level >= 3;
+        let mut headers = vec!["name", "ttl", "pane"];
+        if verbose {
+            headers.push("age_secs");
+        }
+        let rows = self
+            .secrets
+            .iter()
+            .map(|s| {
+                let mut row = vec![
+                    Scalar::Str(s.name.clone()),
+                    match s.ttl_secs {
+                        Some(t) => Scalar::Int(t as i64),
+                        None => Scalar::Null,
+                    },
+                    Scalar::List(s.panes.clone()),
+                ];
+                if verbose {
+                    row.push(Scalar::Int(s.age_secs as i64));
+                }
+                row
+            })
+            .collect();
+        Payload::Table(Table::new(headers, rows))
+    }
+
+    fn payload_key(&self) -> &'static str {
+        "secrets"
+    }
+}
+
+/// Response from `tb vault purge`.
+#[derive(Debug, Serialize)]
+pub struct VaultPurgeResponse {
+    pub status: String,
+    pub target: String,
+}
+
+/// Level 0 (and only level): `status`, `target`. `target` unifies the two
+/// ad-hoc JSON shapes `run_purge` used to print (`"target": "all"` for
+/// `--all`, `"name": n` for a single secret) into one field, since both
+/// answer the same question ("what did this purge apply to") and a caller
+/// branching on the response should not have to check which of two keys is
+/// present.
+impl Render for VaultPurgeResponse {
+    fn scalars(&self, _level: u8) -> Vec<(&'static str, Scalar)> {
+        vec![
+            ("status", Scalar::Str(self.status.clone())),
+            ("target", Scalar::Str(self.target.clone())),
+        ]
+    }
+}
+
 /// Generic error response for JSON output.
 #[derive(Debug, Serialize)]
 pub struct ErrorResponse {
     pub error: String,
-}
-
-/// Print a JSON response to stdout and exit 0.
-pub fn print_json<T: Serialize>(response: &T) {
-    println!("{}", serde_json::to_string_pretty(response).unwrap());
 }
 
 /// Top-level JSON keys whose values are large free text / lists. Under
@@ -1878,5 +2146,380 @@ mod tests {
             value.get("name").is_none() && value.get("stable_id").is_none(),
             "status never echoes pane identity: {value}"
         );
+    }
+
+    #[test]
+    fn signal_level0_has_status_only_no_key_echo() {
+        let resp = SignalResponse {
+            status: "sent".to_string(),
+            pane: sample_pane("1"),
+            key: "C-c".to_string(),
+        };
+        let json = crate::render::json_out::json_out(&resp, 0);
+        let value: serde_json::Value = serde_json::from_str(&json).unwrap();
+        assert_eq!(value["status"], "sent");
+        assert!(value.get("key").is_none(), "key is never echoed: {value}");
+        assert!(value.get("pane").is_none(), "no pane at level 0: {value}");
+    }
+
+    #[test]
+    fn signal_level3_adds_pane_metadata_but_never_key() {
+        let resp = SignalResponse {
+            status: "sent".to_string(),
+            pane: sample_pane("1"),
+            key: "C-c".to_string(),
+        };
+        let json = crate::render::json_out::json_out(&resp, 3);
+        let value: serde_json::Value = serde_json::from_str(&json).unwrap();
+        assert_eq!(value["title"], "my task title");
+        assert!(
+            value.get("key").is_none(),
+            "key is never echoed, even at level 3: {value}"
+        );
+        assert!(
+            value.get("name").is_none() && value.get("stable_id").is_none(),
+            "signal never echoes pane identity: {value}"
+        );
+    }
+
+    #[test]
+    fn mark_has_status_and_name_no_pane_id_at_any_level() {
+        let resp = MarkResponse {
+            status: "marked".to_string(),
+            name: "build".to_string(),
+            pane_id: "%7".to_string(),
+        };
+        for level in 0u8..=3 {
+            let json = crate::render::json_out::json_out(&resp, level);
+            let value: serde_json::Value = serde_json::from_str(&json).unwrap();
+            assert_eq!(value["status"], "marked");
+            assert_eq!(value["name"], "build");
+            assert!(
+                value.get("pane_id").is_none(),
+                "pane_id must never surface via Render, level {level}: {value}"
+            );
+        }
+    }
+
+    #[test]
+    fn clear_reports_status_and_names_as_real_array_not_objects() {
+        let resp = ClearResponse {
+            status: "cleared".to_string(),
+            cleared: vec![
+                ClearedMark {
+                    name: "build".to_string(),
+                    pane_id: "%1".to_string(),
+                },
+                ClearedMark {
+                    name: "deploy".to_string(),
+                    pane_id: "%2".to_string(),
+                },
+            ],
+        };
+        let json = crate::render::json_out::json_out(&resp, 0);
+        let value: serde_json::Value = serde_json::from_str(&json).unwrap();
+        assert_eq!(value["status"], "cleared");
+        let names = value["cleared"]
+            .as_array()
+            .expect("cleared must be a real JSON array");
+        assert_eq!(
+            names,
+            &vec![
+                serde_json::Value::String("build".to_string()),
+                serde_json::Value::String("deploy".to_string()),
+            ]
+        );
+    }
+
+    #[test]
+    fn clear_never_leaks_pane_id() {
+        let resp = ClearResponse {
+            status: "pruned".to_string(),
+            cleared: vec![ClearedMark {
+                name: "build".to_string(),
+                pane_id: "%1".to_string(),
+            }],
+        };
+        for level in 0u8..=3 {
+            let json = crate::render::json_out::json_out(&resp, level);
+            assert!(
+                !json.contains("%1"),
+                "pane_id must never surface via Render, level {level}: {json}"
+            );
+        }
+    }
+
+    fn sample_probe(injected: Option<&str>) -> ProbeResponse {
+        ProbeResponse {
+            pane: sample_pane("1"),
+            process: "nvim".to_string(),
+            detected_mode: "insert".to_string(),
+            has_visible_indicator: true,
+            insert_signature: "-- INSERT --".to_string(),
+            normal_signature: "".to_string(),
+            calibrated: true,
+            injected_indicator: injected.map(|s| s.to_string()),
+        }
+    }
+
+    #[test]
+    fn probe_level0_has_core_outcome_only() {
+        let resp = sample_probe(None);
+        let json = crate::render::json_out::json_out(&resp, 0);
+        let value: serde_json::Value = serde_json::from_str(&json).unwrap();
+        assert_eq!(value["calibrated"], true);
+        assert_eq!(value["detected_mode"], "insert");
+        assert_eq!(value["has_visible_indicator"], true);
+        assert!(
+            value.get("process").is_none(),
+            "process is level 1: {value}"
+        );
+        assert!(
+            value.get("insert_signature").is_none(),
+            "insert_signature is level 3: {value}"
+        );
+    }
+
+    #[test]
+    fn probe_level1_adds_process_and_injected_indicator() {
+        let resp = sample_probe(Some("~"));
+        let json = crate::render::json_out::json_out(&resp, 1);
+        let value: serde_json::Value = serde_json::from_str(&json).unwrap();
+        assert_eq!(value["process"], "nvim");
+        assert_eq!(value["injected_indicator"], "~");
+    }
+
+    #[test]
+    fn probe_level3_adds_signatures_and_pane_metadata_not_identity() {
+        let resp = sample_probe(None);
+        let json = crate::render::json_out::json_out(&resp, 3);
+        let value: serde_json::Value = serde_json::from_str(&json).unwrap();
+        assert_eq!(value["insert_signature"], "-- INSERT --");
+        assert_eq!(value["normal_signature"], "");
+        assert_eq!(value["title"], "my task title");
+        assert!(
+            value.get("name").is_none() && value.get("stable_id").is_none(),
+            "probe never echoes pane identity: {value}"
+        );
+    }
+
+    fn sample_mode(mode: Option<&str>) -> ModeResponse {
+        ModeResponse {
+            pane: sample_pane("1"),
+            process: "nvim".to_string(),
+            mode: mode.map(|s| s.to_string()),
+            needs_calibration: mode.is_none(),
+            no_indicator: false,
+        }
+    }
+
+    #[test]
+    fn mode_level0_has_core_fields_not_process() {
+        let resp = sample_mode(Some("insert"));
+        let json = crate::render::json_out::json_out(&resp, 0);
+        let value: serde_json::Value = serde_json::from_str(&json).unwrap();
+        assert_eq!(value["mode"], "insert");
+        assert_eq!(value["needs_calibration"], false);
+        assert_eq!(value["no_indicator"], false);
+        assert!(
+            value.get("process").is_none(),
+            "process is level 1: {value}"
+        );
+    }
+
+    #[test]
+    fn mode_null_mode_renders_as_real_null() {
+        let resp = sample_mode(None);
+        let json = crate::render::json_out::json_out(&resp, 0);
+        let value: serde_json::Value = serde_json::from_str(&json).unwrap();
+        assert!(value["mode"].is_null(), "absent mode must be null: {value}");
+        assert_eq!(value["needs_calibration"], true);
+    }
+
+    #[test]
+    fn mode_level1_adds_process() {
+        let resp = sample_mode(Some("normal"));
+        let json = crate::render::json_out::json_out(&resp, 1);
+        let value: serde_json::Value = serde_json::from_str(&json).unwrap();
+        assert_eq!(value["process"], "nvim");
+    }
+
+    #[test]
+    fn mode_level3_adds_pane_metadata_not_identity() {
+        let resp = sample_mode(Some("normal"));
+        let json = crate::render::json_out::json_out(&resp, 3);
+        let value: serde_json::Value = serde_json::from_str(&json).unwrap();
+        assert_eq!(value["title"], "my task title");
+        assert!(
+            value.get("name").is_none() && value.get("stable_id").is_none(),
+            "mode never echoes pane identity: {value}"
+        );
+    }
+
+    #[test]
+    fn vault_store_level0_has_status_name_no_panes_no_ttl() {
+        let resp = VaultStoreResponse {
+            status: "stored".to_string(),
+            name: "api-key".to_string(),
+            panes: vec!["build".to_string()],
+            ttl_secs: Some(3600),
+        };
+        let json = crate::render::json_out::json_out(&resp, 0);
+        let value: serde_json::Value = serde_json::from_str(&json).unwrap();
+        assert_eq!(value["status"], "stored");
+        assert_eq!(value["name"], "api-key");
+        assert!(value.get("panes").is_none(), "panes is level 3: {value}");
+        assert!(
+            value.get("ttl_secs").is_none(),
+            "ttl_secs is level 3: {value}"
+        );
+    }
+
+    #[test]
+    fn vault_store_level3_adds_panes_list_and_ttl_secs() {
+        let resp = VaultStoreResponse {
+            status: "stored".to_string(),
+            name: "api-key".to_string(),
+            panes: vec!["build".to_string(), "deploy".to_string()],
+            ttl_secs: Some(3600),
+        };
+        let json = crate::render::json_out::json_out(&resp, 3);
+        let value: serde_json::Value = serde_json::from_str(&json).unwrap();
+        let panes = value["panes"].as_array().expect("panes is a real array");
+        assert_eq!(
+            panes,
+            &vec![
+                serde_json::Value::String("build".to_string()),
+                serde_json::Value::String("deploy".to_string()),
+            ]
+        );
+        assert_eq!(value["ttl_secs"], 3600);
+    }
+
+    #[test]
+    fn vault_store_ttl_secs_null_when_none() {
+        let resp = VaultStoreResponse {
+            status: "stored".to_string(),
+            name: "api-key".to_string(),
+            panes: vec![],
+            ttl_secs: None,
+        };
+        let json = crate::render::json_out::json_out(&resp, 3);
+        let value: serde_json::Value = serde_json::from_str(&json).unwrap();
+        assert!(value["ttl_secs"].is_null());
+    }
+
+    #[test]
+    fn vault_capture_has_status_and_name_only() {
+        let resp = VaultCaptureResponse {
+            status: "captured".to_string(),
+            name: "api-key".to_string(),
+        };
+        let json = crate::render::json_out::json_out(&resp, 3);
+        let value: serde_json::Value = serde_json::from_str(&json).unwrap();
+        assert_eq!(value["status"], "captured");
+        assert_eq!(value["name"], "api-key");
+    }
+
+    #[test]
+    fn vault_send_has_status_name_and_pane() {
+        let resp = VaultSendResponse {
+            status: "sent".to_string(),
+            name: "api-key".to_string(),
+            pane: "%3".to_string(),
+        };
+        let json = crate::render::json_out::json_out(&resp, 0);
+        let value: serde_json::Value = serde_json::from_str(&json).unwrap();
+        assert_eq!(value["status"], "sent");
+        assert_eq!(value["name"], "api-key");
+        assert_eq!(value["pane"], "%3");
+    }
+
+    fn sample_secret(
+        name: &str,
+        ttl_secs: Option<u64>,
+        panes: &[&str],
+    ) -> crate::vault::SecretInfo {
+        crate::vault::SecretInfo {
+            name: name.to_string(),
+            panes: panes.iter().map(|s| s.to_string()).collect(),
+            ttl_secs,
+            age_secs: 42,
+        }
+    }
+
+    #[test]
+    fn vault_list_level0_emits_name_ttl_pane_csv_columns() {
+        let resp = VaultListResponse {
+            secrets: vec![sample_secret("api-key", Some(3600), &["build"])],
+            vault_running: true,
+        };
+        let csv = crate::render::csv_out::csv_out(&resp, 0).unwrap();
+        let header = csv.lines().next().unwrap();
+        assert_eq!(header, "name,ttl,pane");
+    }
+
+    #[test]
+    fn vault_list_pane_is_json_array_not_comma_string() {
+        let resp = VaultListResponse {
+            secrets: vec![sample_secret("api-key", Some(3600), &["build", "deploy"])],
+            vault_running: true,
+        };
+        let json = crate::render::json_out::json_out(&resp, 0);
+        let value: serde_json::Value = serde_json::from_str(&json).unwrap();
+        let pane = value["secrets"][0]["pane"]
+            .as_array()
+            .expect("pane must be a real JSON array, not a comma-joined string");
+        assert_eq!(
+            pane,
+            &vec![
+                serde_json::Value::String("build".to_string()),
+                serde_json::Value::String("deploy".to_string()),
+            ]
+        );
+        assert_eq!(value["vault_running"], true);
+    }
+
+    #[test]
+    fn vault_list_ttl_null_when_absent() {
+        let resp = VaultListResponse {
+            secrets: vec![sample_secret("api-key", None, &["build"])],
+            vault_running: true,
+        };
+        let json = crate::render::json_out::json_out(&resp, 0);
+        let value: serde_json::Value = serde_json::from_str(&json).unwrap();
+        assert!(value["secrets"][0]["ttl"].is_null());
+    }
+
+    #[test]
+    fn vault_list_level3_adds_age_secs_column() {
+        let resp = VaultListResponse {
+            secrets: vec![sample_secret("api-key", Some(3600), &["build"])],
+            vault_running: true,
+        };
+        let csv = crate::render::csv_out::csv_out(&resp, 3).unwrap();
+        let header = csv.lines().next().unwrap();
+        assert_eq!(header, "name,ttl,pane,age_secs");
+        assert!(csv.contains("42"), "age_secs value missing: {csv}");
+    }
+
+    #[test]
+    fn vault_purge_unifies_all_and_name_into_target() {
+        let all = VaultPurgeResponse {
+            status: "purged".to_string(),
+            target: "all".to_string(),
+        };
+        let json = crate::render::json_out::json_out(&all, 0);
+        let value: serde_json::Value = serde_json::from_str(&json).unwrap();
+        assert_eq!(value["target"], "all");
+
+        let one = VaultPurgeResponse {
+            status: "purged".to_string(),
+            target: "api-key".to_string(),
+        };
+        let json = crate::render::json_out::json_out(&one, 0);
+        let value: serde_json::Value = serde_json::from_str(&json).unwrap();
+        assert_eq!(value["target"], "api-key");
+        assert!(value.get("name").is_none(), "unified into target: {value}");
     }
 }
