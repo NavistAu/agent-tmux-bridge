@@ -1,4 +1,6 @@
 use clap::Parser;
+use tb_core::output::OutputCtx;
+use tb_core::render::Format;
 
 mod commands;
 
@@ -8,7 +10,7 @@ struct Cli {
     #[command(subcommand)]
     command: Commands,
 
-    /// Output plain text instead of JSON
+    /// Output plain text instead of JSON (alias for --format text)
     #[arg(long, global = true)]
     plain: bool,
 
@@ -16,9 +18,19 @@ struct Cli {
     #[arg(long, global = true)]
     force: bool,
 
-    /// Include full before/after pane capture + mechanism detail (debugging)
+    /// Increase verbosity: -v, -vv, -vvv (levels 1-3; repeats beyond 3 clamp
+    /// to 3). The higher of this and --verbose wins.
+    #[arg(short = 'v', action = clap::ArgAction::Count, global = true)]
+    v: u8,
+
+    /// Include full before/after pane capture + mechanism detail (debugging).
+    /// Compatibility flag equivalent to verbosity level 2.
     #[arg(long, global = true)]
     verbose: bool,
+
+    /// Output format
+    #[arg(long, global = true, value_name = "FORMAT")]
+    format: Option<Format>,
 
     /// Spill bulky output to a $TMPDIR/tb-reports/ file; print a compact
     /// summary with a `report` path to Read/Grep instead of a large blob.
@@ -32,6 +44,51 @@ struct Cli {
     /// Operate across all namespaces
     #[arg(long, global = true)]
     all_ns: bool,
+}
+
+/// Resolve the effective verbosity level (0..=3) from `-v`'s occurrence
+/// count and `--verbose`'s bool. `-v` clamps at 3; `--verbose` maps to 2;
+/// when both are given the higher of the two wins (spec §1).
+fn resolve_level(v_count: u8, verbose: bool) -> u8 {
+    let from_v = v_count.min(3);
+    let from_verbose = if verbose { 2 } else { 0 };
+    from_v.max(from_verbose)
+}
+
+/// Resolve the effective output format. An explicit `--format` wins
+/// outright over `--plain` — `--format` is the more specific, newer flag,
+/// so a caller that types it should get it regardless of a `--plain` also
+/// present (e.g. from a wrapper script's default flags). Absent `--format`,
+/// `--plain` acts as its documented alias for `--format text`. Absent both,
+/// the command's own shape picks the default: CSV for tabular commands
+/// (`list`, `find`, `vault list`), text for everything else.
+fn resolve_format(explicit: Option<Format>, plain: bool, tabular: bool) -> Format {
+    if let Some(f) = explicit {
+        return f;
+    }
+    if plain {
+        return Format::Text;
+    }
+    if tabular {
+        Format::Csv
+    } else {
+        Format::Text
+    }
+}
+
+/// Build the `OutputCtx` for a command, given whether it is one of the
+/// tabular commands (CSV-by-default).
+///
+/// Takes the individual (`Copy`) flag fields rather than `&Cli`: `main`
+/// matches on `cli.command` by value to destructure subcommand payloads,
+/// which partially moves `cli` and would make a later `&cli` borrow illegal
+/// even though every field this function needs is untouched by that move.
+fn output_ctx(format: Option<Format>, plain: bool, v_count: u8, verbose: bool, report: bool, tabular: bool) -> OutputCtx {
+    OutputCtx {
+        format: resolve_format(format, plain, tabular),
+        level: resolve_level(v_count, verbose),
+        report,
+    }
 }
 
 #[derive(clap::Subcommand)]
@@ -236,21 +293,32 @@ fn main() {
 
     let cli = Cli::parse();
     match cli.command {
-        Commands::List { all } => commands::list::run(all, cli.plain, cli.report, cli.ns.as_deref(), cli.all_ns),
+        Commands::List { all } => {
+            let ctx = output_ctx(cli.format, cli.plain, cli.v, cli.verbose, cli.report, true);
+            commands::list::run(all, &ctx, cli.ns.as_deref(), cli.all_ns)
+        }
         Commands::Read { target, lines } => {
             let target = resolve_target_or_current(target.as_deref());
-            commands::read::run(&target, lines, cli.force, cli.plain, cli.report)
+            let ctx = output_ctx(cli.format, cli.plain, cli.v, cli.verbose, cli.report, false);
+            commands::read::run(&target, lines, cli.force, &ctx)
         }
-        Commands::Find { pattern } => commands::find::run(&pattern, cli.plain, cli.report),
+        Commands::Find { pattern } => {
+            let ctx = output_ctx(cli.format, cli.plain, cli.v, cli.verbose, cli.report, false);
+            commands::find::run(&pattern, &ctx)
+        }
         Commands::Status { target } => {
             let target = resolve_target_or_current(target.as_deref());
-            commands::status::run(&target, cli.force, cli.plain, cli.report)
+            let ctx = output_ctx(cli.format, cli.plain, cli.v, cli.verbose, cli.report, false);
+            commands::status::run(&target, cli.force, &ctx)
         }
         Commands::Send {
             target,
             text,
             no_enter,
-        } => commands::send::run(&target, &text, no_enter, cli.force, cli.plain, cli.report),
+        } => {
+            let ctx = output_ctx(cli.format, cli.plain, cli.v, cli.verbose, cli.report, false);
+            commands::send::run(&target, &text, no_enter, cli.force, &ctx)
+        }
         Commands::Signal { target, key } => {
             commands::signal::run(&target, &key, cli.force, cli.plain)
         }
@@ -261,9 +329,18 @@ fn main() {
         Commands::Start { target, command } => {
             commands::start::run(&target, &command, cli.force, cli.plain)
         }
-        Commands::Poll { handle } => commands::poll::run(&handle, cli.plain, cli.verbose, cli.report),
-        Commands::Await { handle, timeout } => commands::await_cmd::run(&handle, timeout, cli.plain, cli.verbose, cli.report),
-        Commands::Cancel { handle } => commands::cancel::run(&handle, cli.plain, cli.verbose, cli.report),
+        Commands::Poll { handle } => {
+            let ctx = output_ctx(cli.format, cli.plain, cli.v, cli.verbose, cli.report, false);
+            commands::poll::run(&handle, &ctx)
+        }
+        Commands::Await { handle, timeout } => {
+            let ctx = output_ctx(cli.format, cli.plain, cli.v, cli.verbose, cli.report, false);
+            commands::await_cmd::run(&handle, timeout, &ctx)
+        }
+        Commands::Cancel { handle } => {
+            let ctx = output_ctx(cli.format, cli.plain, cli.v, cli.verbose, cli.report, false);
+            commands::cancel::run(&handle, &ctx)
+        }
         Commands::Vault { action } => match action {
             VaultAction::Store { name, pane, ttl } => {
                 commands::vault::run_store(&name, &pane, ttl.as_deref(), cli.plain)
@@ -299,11 +376,59 @@ fn main() {
             target,
             command,
             timeout,
-        } => commands::run::run(&target, &command, timeout, cli.force, cli.plain, cli.verbose, cli.report),
+        } => {
+            let ctx = output_ctx(cli.format, cli.plain, cli.v, cli.verbose, cli.report, false);
+            commands::run::run(&target, &command, timeout, cli.force, &ctx)
+        }
         Commands::Init { zsh, bash, fish } => {
             let shell = if zsh { Some("zsh") } else if bash { Some("bash") }
                         else if fish { Some("fish") } else { None };
             commands::init::run(shell);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn verbosity_level_resolution() {
+        let cases: &[(u8, bool, u8)] = &[
+            (0, false, 0),
+            (1, false, 1),
+            (2, false, 2),
+            (3, false, 3),
+            (4, false, 3),
+            (0, true, 2),
+            (3, true, 3),
+        ];
+        for &(v_count, verbose, expected) in cases {
+            assert_eq!(
+                resolve_level(v_count, verbose),
+                expected,
+                "v_count={v_count} verbose={verbose}"
+            );
+        }
+    }
+
+    #[test]
+    fn explicit_format_wins_over_plain() {
+        assert_eq!(
+            resolve_format(Some(Format::Json), true, false),
+            Format::Json
+        );
+    }
+
+    #[test]
+    fn plain_aliases_to_text_format() {
+        assert_eq!(resolve_format(None, true, false), Format::Text);
+        assert_eq!(resolve_format(None, true, true), Format::Text);
+    }
+
+    #[test]
+    fn default_format_is_shape_based() {
+        assert_eq!(resolve_format(None, false, true), Format::Csv);
+        assert_eq!(resolve_format(None, false, false), Format::Text);
     }
 }

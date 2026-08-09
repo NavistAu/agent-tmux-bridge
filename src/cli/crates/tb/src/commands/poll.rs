@@ -1,8 +1,8 @@
 use tb_core::capture;
 use tb_core::handle::Handle;
-use tb_core::output::{emit, PollResponse};
+use tb_core::output::{emit, OutputCtx, PollResponse};
 
-pub fn run(handle_id: &str, plain: bool, _verbose: bool, report: bool) {
+pub fn run(handle_id: &str, ctx: &OutputCtx) {
     let mut handle = match Handle::load(handle_id) {
         Ok(h) => h,
         Err(e) => tb_core::output::print_error(&e.to_string()),
@@ -42,21 +42,14 @@ pub fn run(handle_id: &str, plain: bool, _verbose: bool, report: bool) {
         None => (None, 0),
     };
 
-    if plain {
-        println!("{}", handle.status);
-        if let Some(ref d) = diff {
-            print!("{d}");
-        }
-    } else {
-        emit(&PollResponse {
-            handle: handle.id,
-            status: handle.status,
-            stabilized,
-            diff,
-            exit_code: ec,
-            pane_current_command,
-            redacted: redacted_count,
-            elapsed: handle.elapsed,
-        }, report);
-    }
+    emit(&PollResponse {
+        handle: handle.id,
+        status: handle.status,
+        stabilized,
+        diff,
+        exit_code: ec,
+        pane_current_command,
+        redacted: redacted_count,
+        elapsed: handle.elapsed,
+    }, ctx);
 }
