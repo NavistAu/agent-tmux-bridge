@@ -7,7 +7,7 @@ description: Use when the user has tmux sessions open and wants Claude to work i
 
 Work alongside the user in their tmux sessions. Both sides see the same panes.
 
-**Binary:** `tb` (on PATH). All commands output JSON by default; add `--plain` for human-readable text, `--verbose` to include full before/after pane capture for debugging.
+**Binary:** `tb` (on PATH). Output is lean by default — a caller is an LLM paying per token, so each command returns only the fields you need to decide what to do next. `tb list`/`tb find`/`tb vault list` print CSV; everything else prints plain `key=value` text. Add `--format json` for structured output, or `-v`/`-vv`/`-vvv` to pull in more detail. See **Verbosity and output format** below before you reach for `-vvv` or start jq-parsing — the field you want may just need one more `-v`.
 
 ## Choosing a command by situation
 
@@ -17,7 +17,7 @@ Work alongside the user in their tmux sessions. Both sides see the same panes.
 | Register a pane the user points you at | `tb mark <name> --pane <id>` |
 | Check a pane's state before touching it (host, cwd, kind) | `tb status <name>` |
 | Run a shell command and capture output + exit code | `tb run <name> "<cmd>"` (sync) or `tb start`/`tb await` (long) |
-| Send a keystroke/line to a REPL/TUI/prompt (returns the pre-send screen) | `tb send <name> "<text>"` |
+| Send a keystroke/line to a REPL/TUI/prompt | `tb send <name> "<text>"` |
 | Keep a large result out of context | add `--report` to any command, then Read/Grep the `report` path |
 | Interrupt or signal a pane | `tb signal <name> <key>` |
 | Handle a password/secret prompt | `tb vault …` |
@@ -25,26 +25,49 @@ Work alongside the user in their tmux sessions. Both sides see the same panes.
 
 ## Command reference
 
+Field names below are the **level-0** (default) shape — see **Verbosity and output format** for what each `-v` adds.
+
 | Command | What it does / when to reach for it |
 |---|---|
-| `tb list` | All panes with registration status. Use first, to discover panes. |
-| `tb status <name>` | Pane state: host, cwd, `kind` (`shell`/`ssh`/`repl`/`tui`/`unknown`), and ssh `user@host`. **Run before first interaction** so you know what you're driving. |
+| `tb list` | CSV of panes: `name`, `stable_id`, `kind`, `cwd`. Use first, to discover panes. |
+| `tb status <name>` | Pane state: `kind` (`shell`/`ssh`/`repl`/`tui`/`unknown`), `host`, `cwd`, `ssh_target`, `vault_running`. **Run before first interaction** so you know what you're driving. |
 | `tb mark <name> --pane <id>` | Register a pane with a codeword. The user chooses which pane. |
 | `tb unmark [name]` / `tb clear` / `tb prune` | Unregister one / all / dead panes. |
-| `tb run <name> "<cmd>"` | Execute a shell command; blocks; returns `diff` (the output) + `exit_code`. For shell panes — on a `repl`/`tui`/`unknown` pane `exit_code` is `null` and you just get the diff. |
+| `tb run <name> "<cmd>"` | Execute a shell command; blocks; returns `exit_code` + `diff` (the output). For shell panes — on a `repl`/`tui`/`unknown` pane `exit_code` is `null` and you just get the diff. |
 | `tb start <name> "<cmd>"` | Fire a long command, return a handle immediately. |
-| `tb poll <handle>` | Check an async command: `status`, partial `diff`, `exit_code` when done. |
+| `tb poll <handle>` | Check an async command: `status`, `stabilized`, `diff`, `exit_code`. |
 | `tb await <handle> [--timeout N]` | Block until an async command completes; returns `diff` + `exit_code`. |
 | `tb cancel <handle>` | Interrupt an async command (sends C-c). |
-| `tb send <name> "<text>"` | Send literal text, no command-capture. Returns `before`: the ANSI-stripped pane screen captured *immediately before* the text was sent — check it to confirm the pane is in the state you expect (no surprise dialog) before driving further. For REPLs/TUIs/interactive prompts. |
-| `tb read <name> [--lines N]` | Read current pane contents on demand. `tb run` returns command output already; `tb send` now returns the pre-send screen — reach for `read` when you need the *current* screen after interaction. |
+| `tb send <name> "<text>"` | Send literal text, no command-capture. Returns `status` only at level 0 — add `-v` to also get the pre-send screen (the ANSI-stripped pane snapshot captured *immediately before* the text was sent, useful for confirming the pane wasn't showing an unexpected dialog). |
+| `tb read <name> [--lines N]` | Read current pane contents on demand — the content itself, nothing wrapped around it. `tb run` returns command output already; `tb send` doesn't return the post-send screen — reach for `read` when you need the *current* screen after interaction. |
 | `tb signal <name> <key>` | Send a signal key: `C-c`, `Escape`, `C-d` (only on explicit user request). |
 | `tb init [--zsh\|--bash\|--fish]` | Print shell integration to source. Enables invisible exit-code capture for a local shell (command sent verbatim, no marker in history). |
 | `tb vault store/capture/send/list/purge` | Secret handling — see Secrets below. |
 
+## Verbosity and output format
+
+**Verbosity** is a ladder, cumulative from level 0 (the default):
+
+| Flag | Level | Adds |
+|---|---|---|
+| *(none)* | 0 | decision scalars + the primary payload only |
+| `-v` | 1 | the current pane screen, where the command has one (e.g. `tb send`'s pre-send screen) |
+| `-vv` | 2 | `before`/`after` pane captures |
+| `-vvv` | 3 | the full pane object (`title`, `host`, `cmd`, `ns`, `locked`, `id`), timings, capture mechanism detail |
+
+`-v` is a repeatable, short-only count (`-vvv` = level 3; more than three `v`s clamps to 3). `--verbose` is a separate boolean equal to level 2, kept for compatibility — if both are given, the higher wins.
+
+**Format** is `--format text|csv|json` (global flag). `--plain` is a retained alias for `--format text`; an explicit `--format` wins if both are given. Without either, the command's own shape picks the default: `tb list`, `tb find`, and `tb vault list` are CSV (with a header row); every other command is plain text (`key=value` lines, a blank line, then the primary payload verbatim).
+
+**`tb start`'s text output is a bare handle and nothing else — no `handle=` prefix, no framing — at every verbosity level, with or without `--report`.** This is deliberate: `HANDLE=$(tb start <name> "<cmd>")` is the documented way to capture a handle, and any second line would silently corrupt it. Ask for `--format json` if you need `handle` as a JSON field (e.g. alongside a forced-agent-pane `peer`).
+
+Reach for `--format json` whenever you need to parse a field programmatically rather than eyeball it — level 0 in text is meant for you to read directly, not to `jq`.
+
 ## Keeping results out of context: `--report`
 
-Any output-bearing command (`run`, `read`, `find`, `status`, `list`, `send`, `poll`, `await`, `cancel`) accepts `--report`. With it, tb writes the full JSON to a `$TMPDIR/tb-reports/*.json` file and returns a compact summary: decision scalars (`status`, `exit_code`, `handle`, `pane`, `elapsed`) stay inline, and a `report` field gives the file path. Read or Grep that file for the bulky parts (`diff`, `before`, `output`, …).
+Any command accepts `--report`. With it, tb writes the full response (every field, regardless of the verbosity level you asked for) to a `$TMPDIR/tb-reports/*.json` file, and the inline output stays exactly the shape your `--format`/verbosity would otherwise produce, plus one added `report` field with the file path. Read or Grep that file for the bulky parts (`diff`, `before`, `after`, `output`, `panes`, `matches`) and for pane detail (`title`, `host`, `cmd`, `ns`, `locked`, `id`, `kind`) that inline output only carries at `-vvv`.
+
+`--report` combined with `--format csv` is rejected — CSV has no field to carry the path. `tb start` in text format is exempt from even the `report` line: it stays a bare handle, because a second line would break `HANDLE=$(tb start …)`.
 
 The report format is documented in @report-structure.json — read it once so you never jq-probe to discover field names.
 
@@ -57,24 +80,24 @@ Reports older than 1 hour are swept automatically.
 3. **Never inject your own markers.** Do not append `; echo $?`, `echo __DONE__`, or similar — `tb run` returns `exit_code` directly.
 4. **Never `sleep` to wait.** `tb run` blocks until done; `tb start`/`tb await` handle long commands. (A hook blocks `sleep` between tb calls.)
 5. **Never drive raw `tmux`** (`tmux send-keys`, `tmux list-panes`). Raw pane titles are unreliable; use `tb`. (A hook blocks raw `tmux`.)
-6. **Prefer `--report` over piping/redirecting tb.** Don't reach for `tb … | grep/jq` or `tb … > file`: a wrong filter loses the output and forces re-running the command **in a live pane** (side effects!). Use `--report`, then Read/Grep the report file. (Capturing an async handle — `HANDLE=$(tb start … --plain)` — is fine; it's piping a command's *output* that's the trap.)
+6. **Prefer `--report` over piping/redirecting tb.** Don't reach for `tb … | grep/jq` or `tb … > file`: a wrong filter loses the output and forces re-running the command **in a live pane** (side effects!). Use `--report`, then Read/Grep the report file. (Capturing an async handle — `HANDLE=$(tb start … "<cmd>")` — is fine; it's piping a command's *output* that's the trap.)
 7. **Never send `exit`/`logout`/`C-d`** unless the user explicitly asks.
 8. **Use the vault for secrets** — never type a password as literal text.
 9. **Use a subagent for multi-step tmux workflows** — it owns the interaction and returns a summary, keeping the main context clean.
 
 ## Waiting for commands
 
-- **Short command:** `tb run <name> "<cmd>"` — blocks, returns `diff` + `exit_code`.
+- **Short command:** `tb run <name> "<cmd>"` — blocks, returns `exit_code` + `diff`.
 - **Long command (builds, upgrades):** `tb start <name> "<cmd>"` returns a handle; you'll be notified when work completes; then `tb await <handle>` (or `tb poll <handle>` to check progress).
 - **Do NOT** use `tb run … --timeout` with the Bash tool's `run_in_background` to "wait" — that returns instantly and fires completion at the wrong time. Use `tb start`/`tb await`.
 
 ## Sync vs async: pick by whether you must wait on something external
 
-**Sync (`tb run`)** — the command runs to completion on its own. You block, you get `diff` + `exit_code`.
+**Sync (`tb run`)** — the command runs to completion on its own. You block, you get `exit_code` + `diff`.
 
 ```bash
-tb status infra                       # kind: shell
-tb run infra "systemctl is-active nginx"   # → {"diff":"active","exit_code":0}
+tb status infra                                    # kind=shell
+tb run infra "systemctl is-active nginx" --format json   # → {"diff":"active","exit_code":0}
 ```
 
 **Async (`tb start` → `tb await`/`tb poll`)** — use when completion depends on something you don't control inline: a long build, OR a human action in the pane.
@@ -82,24 +105,24 @@ tb run infra "systemctl is-active nginx"   # → {"diff":"active","exit_code":0}
 Long build:
 
 ```bash
-HANDLE=$(tb start build "cargo build --release" --plain)
+HANDLE=$(tb start build "cargo build --release")   # bare handle — no flags needed
 # … you are notified on completion …
-tb await "$HANDLE"                    # → {"diff":"…Finished","exit_code":0}
+tb await "$HANDLE" --format json                   # → {"diff":"…Finished","exit_code":0}
 ```
 
 Command that will pause for a sudo/password prompt — async is smarter than `run` here. `tb start` fires it and returns; the user types the password in their own pane; your `await` returns once the command actually finishes:
 
 ```bash
-tb status remote                      # kind: ssh, ssh: deploy@web01
-HANDLE=$(tb start remote "sudo systemctl restart nginx" --plain)
+tb status remote                                   # kind=ssh, ssh_target=deploy@web01
+HANDLE=$(tb start remote "sudo systemctl restart nginx")
 # The user sees the sudo prompt in the pane and types their password.
-tb await "$HANDLE" --timeout 120      # returns when the command completes
+tb await "$HANDLE" --timeout 120                   # returns when the command completes
 ```
 
 If you have the password in the vault, send it instead of waiting on the human:
 
 ```bash
-HANDLE=$(tb start remote "sudo systemctl restart nginx" --plain)
+HANDLE=$(tb start remote "sudo systemctl restart nginx")
 tb read remote --lines 5              # confirm the password prompt is showing
 tb vault send sudo-pw remote          # pipe the stored secret to the prompt
 tb await "$HANDLE"
@@ -118,7 +141,7 @@ tb run dev "make test"     # → exit_code with no visible marker
 ### Interactive REPL
 
 ```bash
-tb status repl             # kind: repl (python)
+tb status repl             # kind=repl (python)
 tb send repl "import json"
 tb send repl "print(json.dumps({'a': 1}))"
 tb read repl --lines 20    # inspect the REPL screen
@@ -127,7 +150,7 @@ tb read repl --lines 20    # inspect the REPL screen
 ### SSH with a sudo password
 
 ```bash
-tb status remote           # kind: ssh, ssh: deploy@web01
+tb status remote           # kind=ssh, ssh_target=deploy@web01
 tb vault capture sudo-pw --pane remote --prompt "sudo password for web01:"
 tb send remote "sudo systemctl restart nginx"
 tb read remote --lines 5   # wait for the password prompt
@@ -140,11 +163,11 @@ tb vault send sudo-pw remote
 echo "pw" | tb vault store db-pw --pane infra --ttl 1h   # store from stdin
 tb vault capture become-pw --pane infra --prompt "Enter sudo password:"  # prompt user (echo off)
 tb vault send db-pw infra        # pipe stored secret to a prompt
-tb vault list                    # names + metadata, never values
+tb vault list                    # CSV: name, ttl, pane — never values
 tb vault purge db-pw             # or --all
 ```
 
-Secrets are auto-redacted from captured output (shown as `[REDACTED:db-pw]`).
+Secrets are auto-redacted from captured output (shown as `[REDACTED:db-pw]`); `tb run`'s `redacted` field reports a nonzero count whenever redaction fired.
 
 ## Notes
 

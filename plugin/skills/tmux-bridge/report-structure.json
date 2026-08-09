@@ -1,36 +1,95 @@
 {
-  "_doc": "Shapes you get from tb. Read this so you never have to discover the format by trial jq.",
-  "default_json": {
-    "_when": "No --report flag. Full response inline.",
-    "run": {
-      "status": "completed",
-      "command": "echo hi",
-      "pane": { "name": "infra", "id": "0:1.0", "stable_id": "%3", "host": "prod-01", "cwd": "/srv", "cmd": "bash", "locked": null },
-      "diff": "+hi",
-      "exit_code": 0,
-      "redacted": 0,
-      "elapsed": "0.2s"
+  "_doc": "Shapes tb emits. Two independent axes: verbosity level (0-3, via -v/-vv/-vvv or the --verbose=2 alias) and --report (spills the FULL response to a file, however verbose the inline call was). Read this once instead of jq-probing for field names.",
+  "verbosity": {
+    "_doc": "Global -v is a repeatable, short-only count: -v=1, -vv=2, -vvv=3, clamps at 3. --verbose is a separate bool equal to level 2. The higher of the two wins if both are given. Default level is 0.",
+    "0": "decision scalars + the primary payload only",
+    "1": "adds the current pane screen, where the command has one (e.g. tb send's pre-send screen; tb probe's process)",
+    "2": "adds before/after pane captures",
+    "3": "adds the full PaneInfo object (title, host, cmd, ns, locked, id), timings, capture mechanism detail"
+  },
+  "format": {
+    "_doc": "Global --format text|csv|json. --plain aliases --format text; an explicit --format wins over --plain.",
+    "default": "tb list, tb find, and tb vault list default to csv (with a header row). Every other command defaults to text.",
+    "text": "one key=value line per scalar (in level order), then a blank line, then the primary payload verbatim. tb start's text output is the BARE HANDLE ONLY at every level, with or without --report — no key=value framing, so HANDLE=$(tb start ...) always works.",
+    "csv": "header row from the table's columns, then one row per item, written through a real CSV writer (fields with commas/quotes/newlines are quoted).",
+    "json": "compact (json.dumps-style, not pretty-printed)."
+  },
+  "level_0_json_examples": {
+    "_doc": "tb <cmd> --format json with no -v/--verbose/--report — the default shape an agent gets back unless it explicitly asks for more.",
+    "run": { "diff": "+hi\n", "exit_code": 0 },
+    "run_notes": "status is present only when it is something other than \"completed\" (tb run never shows it since it is always \"completed\"; tb await shows it for e.g. \"cancelled\"/\"pane_dead\"). redacted is present only when nonzero. No pane, no command echo, no elapsed below level 3.",
+    "send": { "status": "sent" },
+    "send_notes": "no pane screen at level 0 — the pre-send screen moves to -v.",
+    "read": { "output": "<current pane screen>" },
+    "read_notes": "no pane object, no lines count (derivable from output).",
+    "list": {
+      "panes": [
+        { "name": "infra", "stable_id": "%3", "kind": "shell", "cwd": "/srv" }
+      ]
     },
-    "send": {
-      "status": "sent",
-      "pane": { "name": "repl", "id": "0:1.1", "stable_id": "%4", "host": "local", "cwd": "/home", "cmd": "python", "locked": null },
-      "before": "<ANSI-stripped snapshot of the pane just before the text was sent>"
+    "find": {
+      "matches": [
+        { "name": "infra", "stable_id": "%3", "matched_line": "…" }
+      ]
+    },
+    "status": { "kind": "shell", "host": "prod-01", "cwd": "/srv", "ssh_target": null, "vault_running": false },
+    "status_notes": "status is the one exception where host/cwd are level-0 fields, not level-3 — pane metadata is this command's whole purpose. secrets_available is level 1+. There is no screen field at any level — it was removed entirely; use tb read for the screen.",
+    "start": { "handle": "18ca0ac58bf25d66-221" },
+    "start_notes": "handle only — no status, no command echo, no pane. In text format this is a bare line with no key= prefix at all, by design (see format.text above).",
+    "poll": { "status": "running", "stabilized": true, "exit_code": null },
+    "poll_notes": "diff is present once the pane has changed since the snapshot (even mid-run); pane_current_command moves to level 1.",
+    "await": { "diff": "+hi\n", "exit_code": 0 },
+    "cancel": { "status": "cancelled", "exit_code": null, "diff": "…" },
+    "mark": { "status": "marked", "name": "infra" },
+    "mark_notes": "pane_id is never surfaced by Render, at any level — only --report's full spill has it.",
+    "vault_list": {
+      "vault_running": true,
+      "secrets": [
+        { "name": "db-pw", "ttl": 3600, "pane": ["infra"] }
+      ]
     }
   },
   "with_report": {
-    "_when": "--report flag set. Bulky fields (before, after, diff, output, screen, panes, matches) are removed and written to the file at `report`; scalars stay inline.",
-    "inline_summary": {
-      "status": "completed",
-      "command": "echo hi",
-      "pane": { "name": "infra", "stable_id": "%3" },
-      "exit_code": 0,
-      "redacted": 0,
-      "elapsed": "0.2s",
-      "report": "/tmp/tb-reports/tb-<nonce>.json"
+    "_doc": "--report on any command. The INLINE summary still honors the caller's --format/level exactly like the same command without --report — it is the same shape plus one added `report` scalar carrying the spill path. --report combined with --format csv is rejected outright (CSV has no field to carry the path). tb start in text format is exempt from even the `report` line: still just the bare handle, because any second line would corrupt HANDLE=$(tb start ...).",
+    "inline_summary_example": {
+      "_format": "text (tb run's default format)",
+      "text": "exit_code=0\nreport=/tmp/tb-reports/tb-<nonce>.json\n"
+    },
+    "inline_summary_example_json": {
+      "_format": "--format json",
+      "json": { "exit_code": 0, "report": "/tmp/tb-reports/tb-<nonce>.json" }
     },
     "report_file": {
-      "_doc": "Read or Grep this path for the full payload, including the bulky fields the summary dropped. Files older than 1h are swept.",
-      "contains": "the exact default_json object for that command"
+      "_doc": "Always JSON, always pretty-printed, always the FULL response via serde (every field the struct has), regardless of the verbosity level the inline call used. This is what to Read/Grep for the bulky fields (diff, before, after, output, panes, matches) and for PaneInfo detail (title, host, cmd, ns, locked, id, kind) that inline output only shows at -vvv. Files are swept after 1 hour.",
+      "run_example": {
+        "status": "completed",
+        "command": "echo hi",
+        "pane": { "name": "infra", "ns": null, "id": "0:1.0", "stable_id": "%3", "title": "bash", "host": "prod-01", "cwd": "/srv", "cmd": "bash", "locked": null, "kind": "shell" },
+        "before": null,
+        "after": null,
+        "diff": "+hi\n",
+        "exit_code": 0,
+        "redacted": 0,
+        "elapsed": "0.2s"
+      },
+      "read_example": {
+        "pane": { "name": "infra", "ns": null, "id": "0:1.0", "stable_id": "%3", "title": "bash", "host": "prod-01", "cwd": "/srv", "cmd": "bash", "locked": null, "kind": "shell" },
+        "output": "<full ANSI-stripped pane screen>",
+        "lines": 40
+      }
     }
+  },
+  "pane_info_fields": {
+    "_doc": "The full PaneInfo shape, as it appears in a --report spill or at -vvv. `title` is the raw tmux pane title — arbitrary application text (e.g. a Claude Code pane's current task description), never a hostname. `host` is the ssh user@host for an ssh pane, otherwise this process's local hostname — it is a real host, not the title.",
+    "name": "registered codeword, or null if unregistered",
+    "ns": "namespace label (@tb_ns); the key is omitted entirely when unnamespaced",
+    "id": "session:window.pane coordinate — display only, can shift on renumbering",
+    "stable_id": "%N — the stable pane identity; use this, not id, for anything persisted",
+    "title": "raw #{pane_title}",
+    "host": "user@host (ssh) or the local hostname",
+    "cwd": "current working directory",
+    "cmd": "raw #{pane_current_command} — not authoritative for kind (see kind)",
+    "locked": "lock reason, or null",
+    "kind": "shell | ssh | repl | tui | unknown"
   }
 }

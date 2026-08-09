@@ -303,7 +303,7 @@ fn main() {
             commands::read::run(&target, lines, cli.force, &ctx)
         }
         Commands::Find { pattern } => {
-            let ctx = output_ctx(cli.format, cli.plain, cli.v, cli.verbose, cli.report, false);
+            let ctx = output_ctx(cli.format, cli.plain, cli.v, cli.verbose, cli.report, true);
             commands::find::run(&pattern, &ctx)
         }
         Commands::Status { target } => {
