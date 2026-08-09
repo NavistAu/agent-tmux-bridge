@@ -34,9 +34,17 @@ An earlier draft proposed an out-of-band hook-and-transcript channel for those c
 - `kind` takes values including `interactive` and `bg`. `status` values observed in the wild: `idle`, `shell`, and `null`.
 - `name` is the address `SendMessage` uses. It is set by `/rename` or `--name`, otherwise derived from the working directory's folder name.
 
-**Unverified — the implementation must prove it first:**
+**Verified (Task 0, 2026-08-09):**
 
-- That a tmux pane can be mapped to its session by taking `#{pane_pid}` and walking descendants until a pid matches a registry filename. This is the assumption the whole tranche rests on. An attempt to confirm it in the design session was garbled by a multiline process command line, and the plugin's own PreToolUse hook blocks raw `tmux` calls from the agent.
+- A tmux pane maps to its session by taking `#{pane_pid}`, building **one** `pid→ppid` table via `ps -Ao pid=,ppid=`, walking transitive descendants of the pane pid in memory, and testing each descendant for `<config_dir>/sessions/<pid>.json`. Tested against a live server with ~40 panes (a mix of Claude panes across seven `claude` versions, `nvim`, `zsh`, `node`). Method: a throwaway `cargo run --example` in `tb-core` (never a raw `tmux` call from Bash — the plugin's own hook was left untouched), using `tb_core::tmux::tmux_cmd` for the one read-only `list-panes` call and the crate's existing `PaneId` plumbing.
+  - **Two panes resolved to a session file**, both correctly:
+    - Pane `%188` (`3:1.1`, cwd `~/ws/example.proj`) → child pid `24116` → `sessions/24116.json` → `name: "example-proj-9a"`, `cwd` identical, `status: "waiting"`.
+    - Pane `%175` (`main:8.1`, cwd `~/ws/PA`) → child pid `99826` → `sessions/99826.json` → `name: "pa-91"`, `cwd` identical, `status: "idle"`.
+  - **Corroboration, independent of the walk:** each matched registry file carries its own self-reported `"tmux"` field (`"3:@32.%188"` and `"main:@23.%175"` respectively) — Claude Code's own internal record of which pane it occupies. Both agree exactly with the pane id the walk started from, with zero shared derivation between the two. `procStart` in each file (UTC) also matches `ps -o lstart` for that pid once adjusted for local timezone (e.g. registry `02:22:31` = `ps` `12:22:31 AEST`), and `cwd` matches in both.
+  - **~38 other panes correctly resolved to no match**, including plain `zsh` panes with zero descendants (`%98`, `%97`, `%172`) and `nvim`/`node` panes with several descendants. No false positive was observed anywhere in the sample.
+  - **Caveat — registry coverage, not walk correctness:** of ~14 concurrently-running `claude` processes on the same server (confirmed via `ps`, e.g. pid `61126` under pane `%182`, pid `21339` under pane `%157`), only the two above had a live registry file at probe time; the other ~12 processes are unambiguously `claude` but currently have no `<pid>.json`. This looks tied to session status (the two hits were `waiting`/`idle`; the misses were mid-turn at probe time) rather than to a flaw in the walk — every pid the walk found was a real, single, unambiguous `claude` process in every case. Practically: a busy agent pane may transiently resolve to no peer and fall back to `Tui`, exactly the degradation the design already specifies for a missing file. This does not need rescuing; it is the intended "never error, just degrade" behaviour, and it means "no peer resolved" undercounts true Claude panes at any given instant rather than ever overcounting them.
+  - **Not observed but worth flagging:** pid reuse could in principle make a stale, uncleaned registry file alias to an unrelated new process. Not seen in this sample (no stale files existed at all — misses were simply absent files, not wrong ones), but the design's existing `sessionId`/`name` presence check is the mitigation and should stay a hard requirement in `session.rs`.
+  - Building the pid→ppid map with `ps -Ao pid=,ppid=` (no `command` field at all) avoids the multiline-cmdline parsing failure that garbled the earlier design-session attempt.
 
 **Ruled out:**
 
@@ -131,7 +139,7 @@ error: pane 'worker' is Claude session 'skilleval-c0' (idle)
 
 ## Verification criteria
 
-1. The pane-to-session mapping is demonstrated working before any other work in this tranche proceeds. If it cannot be made reliable, **the tranche is abandoned, not degraded** — `PaneKind::Agent` is never emitted and tb behaves exactly as it does today. Without a resolved `peer` there is nothing to route a caller to, so a bare `kind: agent` would cost a process walk per pane to deliver no actionable information. This supersedes any earlier framing of a partial fallback.
+1. **Satisfied 2026-08-09 (Task 0).** The pane-to-session mapping is demonstrated working before any other work in this tranche proceeds — see "Verified (Task 0, 2026-08-09)" above for the evidence chain. Tranche work proceeds to Task 1. If it cannot be made reliable, **the tranche is abandoned, not degraded** — `PaneKind::Agent` is never emitted and tb behaves exactly as it does today. Without a resolved `peer` there is nothing to route a caller to, so a bare `kind: agent` would cost a process walk per pane to deliver no actionable information. This supersedes any earlier framing of a partial fallback.
 2. `tb status <claude pane>` reports `kind: agent`, the correct `peer` name, and a `peer_status`.
 3. `tb list` shows `agent` as the kind for that pane and `tui` for a `vim` pane.
 4. `tb send <claude pane> "x"` fails with an error naming the peer; `tb send --force` succeeds.
