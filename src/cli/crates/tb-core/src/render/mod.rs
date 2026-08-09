@@ -294,4 +294,89 @@ mod tests {
         let csv1 = csv_out::csv_out(&r, 1).unwrap();
         assert!(csv1.contains("/tmp"));
     }
+
+    /// Test double exercising `extra_bodies`: a fixed scalar, a primary
+    /// body, and a fixed list of extras — separate from `FakeRender` so
+    /// every pre-existing `FakeRender` literal in this module (none of
+    /// which cares about extras) needs no change.
+    struct ExtraBodyRender {
+        extras: Vec<(&'static str, String)>,
+    }
+
+    impl Render for ExtraBodyRender {
+        fn scalars(&self, _level: u8) -> Vec<(&'static str, Scalar)> {
+            vec![("status", Scalar::Str("ok".to_string()))]
+        }
+
+        fn payload(&self, _level: u8) -> Payload<'_> {
+            Payload::Body("primary body")
+        }
+
+        fn extra_bodies(&self, _level: u8) -> Vec<(&'static str, &str)> {
+            self.extras.iter().map(|(k, v)| (*k, v.as_str())).collect()
+        }
+    }
+
+    #[test]
+    fn text_renders_extra_bodies_as_delimited_blocks() {
+        let r = ExtraBodyRender {
+            extras: vec![("before", "screen A".to_string())],
+        };
+        let out = text::text(&r, 2);
+        assert_eq!(out, "status=ok\n\nprimary body\n\n--- before ---\nscreen A");
+    }
+
+    #[test]
+    fn text_extra_bodies_absent_when_none_returned() {
+        let r = ExtraBodyRender { extras: vec![] };
+        let out = text::text(&r, 0);
+        assert_eq!(
+            out, "status=ok\n\nprimary body",
+            "no extras returned means no delimiter block at all"
+        );
+    }
+
+    #[test]
+    fn json_renders_extra_bodies_under_own_keys() {
+        let r = ExtraBodyRender {
+            extras: vec![
+                ("before", "screen A".to_string()),
+                ("after", "screen B".to_string()),
+            ],
+        };
+        let out = json_out::json_out(&r, 2);
+        let value: serde_json::Value = serde_json::from_str(&out).unwrap();
+        assert_eq!(value["output"], "primary body");
+        assert_eq!(value["before"], "screen A");
+        assert_eq!(value["after"], "screen B");
+    }
+
+    #[test]
+    #[should_panic(expected = "collides")]
+    fn json_debug_asserts_on_extra_bodies_key_collision() {
+        let r = ExtraBodyRender {
+            extras: vec![("status", "colliding value".to_string())],
+        };
+        let _ = json_out::json_out(&r, 0);
+    }
+
+    #[test]
+    fn csv_ignores_extra_bodies() {
+        let r = FakeRender {
+            scalars: vec![],
+            body: None,
+            table: Some(Table::new(
+                vec!["name"],
+                vec![vec![Scalar::Str("alpha".to_string())]],
+            )),
+            payload_key: None,
+        };
+        // FakeRender's extra_bodies uses the trait default (empty), so this
+        // pins that csv_out succeeds and shows only the table regardless —
+        // there is no extras channel for csv_out to consult in the first
+        // place, which is the point.
+        let out = csv_out::csv_out(&r, 0).unwrap();
+        assert!(out.contains("alpha"));
+        assert!(!out.contains("---"));
+    }
 }

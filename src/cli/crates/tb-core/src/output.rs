@@ -91,6 +91,19 @@ pub trait Render {
     fn payload_key(&self) -> &'static str {
         "output"
     }
+
+    /// Additional named bodies beyond the one `payload` slot, keyed by their
+    /// JSON field name, in emission order. Exists because `payload` is
+    /// deliberately singular (see `Payload`'s doc comment) but a response
+    /// can still have more than one large text blob to show at higher
+    /// verbosity — `run`'s `before`/`after` pane captures alongside its
+    /// primary `diff`. Defaulted to empty so `ListResponse`/`FindResponse`
+    /// — the two `Render` impls that predate this method — need no change.
+    /// `csv_out` ignores this entirely — CSV is table-only, consistent with
+    /// how it already ignores `scalars`.
+    fn extra_bodies(&self, _level: u8) -> Vec<(&'static str, &str)> {
+        Vec::new()
+    }
 }
 
 /// Pane status info, included in every pane-targeting response.
@@ -161,6 +174,21 @@ fn pane_metadata_row(p: &PaneInfo) -> [Scalar; 6] {
     ]
 }
 
+/// Appends the same six generic `PaneInfo` columns as
+/// `pane_metadata_headers`/`pane_metadata_row`, but as scalar `(key,
+/// value)` pairs rather than a table row — for the single-pane responses
+/// (`read`, `send`, `run`, and Task 9's `start`/`cancel`) whose level-3
+/// "full `PaneInfo`" surfaces as scalars, not a table. Centralised so the
+/// five-plus call sites can't drift on column order or selection the way
+/// hand-typing each would risk.
+fn extend_pane_metadata(scalars: &mut Vec<(&'static str, Scalar)>, pane: &PaneInfo) {
+    scalars.extend(
+        pane_metadata_headers()
+            .into_iter()
+            .zip(pane_metadata_row(pane)),
+    );
+}
+
 /// Response from `tb list`.
 #[derive(Debug, Serialize)]
 pub struct ListResponse {
@@ -213,6 +241,32 @@ pub struct ReadResponse {
     pub pane: PaneInfo,
     pub output: String,
     pub lines: usize,
+}
+
+/// Level 0: the captured content only (spec §2) — no `pane`, no `lines`.
+/// `lines` is never wired into `Render` (it stays on the struct for
+/// `--report` spill only): it is `output.lines().count()`, trivially
+/// derivable by any caller that already has `output`, so echoing it back is
+/// pure token cost with no information the caller lacks. Level 3 adds the
+/// same six generic `PaneInfo` columns (`title`, `host`, `cmd`, `ns`,
+/// `locked`, `id`) `list`/`find` add at level 3, per the "PaneInfo rides on
+/// a response" rule (spec §2/§4). `name`/`stable_id` are not added even at
+/// level 3 — unlike `list`/`find`, which enumerate panes and must name each
+/// row, `read` targets the single pane the caller already named in the
+/// command, so echoing its identity back is redundant, the same reason
+/// `run`'s `command` echo is dropped.
+impl Render for ReadResponse {
+    fn scalars(&self, level: u8) -> Vec<(&'static str, Scalar)> {
+        let mut scalars = vec![];
+        if level >= 3 {
+            extend_pane_metadata(&mut scalars, &self.pane);
+        }
+        scalars
+    }
+
+    fn payload(&self, _level: u8) -> Payload<'_> {
+        Payload::Body(&self.output)
+    }
 }
 
 /// Response from `tb status`.
@@ -290,6 +344,39 @@ pub struct SendResponse {
     pub before: String,
 }
 
+/// Level 0: `status` only (spec §2) — no pre-send screen. The screen moves
+/// to level 1, where it *is* this command's "current pane screen" on the
+/// verbosity ladder (spec §1's level-1 rung), not a level-2 `before`/`after`
+/// pair: `send` never captures an `after` (it doesn't wait on the command it
+/// just typed), so there is nothing for `after` to pair with. `payload`
+/// therefore returns `Payload::None` at level 0 and `Payload::Body` from
+/// level 1 up — `Payload` is a per-level return by design for exactly this
+/// case (a command can legitimately have no payload at one level and a body
+/// at the next). Level 3 adds the same six generic `PaneInfo` columns
+/// `read`/`run` add there; `name`/`stable_id` are omitted for the same
+/// "caller already named this pane" reason as `read`.
+impl Render for SendResponse {
+    fn scalars(&self, level: u8) -> Vec<(&'static str, Scalar)> {
+        let mut scalars = vec![("status", Scalar::Str(self.status.clone()))];
+        if level >= 3 {
+            extend_pane_metadata(&mut scalars, &self.pane);
+        }
+        scalars
+    }
+
+    fn payload(&self, level: u8) -> Payload<'_> {
+        if level >= 1 {
+            Payload::Body(&self.before)
+        } else {
+            Payload::None
+        }
+    }
+
+    fn payload_key(&self) -> &'static str {
+        "before"
+    }
+}
+
 /// Response from `tb signal`.
 #[derive(Debug, Serialize)]
 pub struct SignalResponse {
@@ -334,6 +421,89 @@ pub struct RunResponse {
     pub exit_code: Option<i32>,
     pub redacted: u32,
     pub elapsed: String,
+}
+
+/// Level 0: `exit_code` and the `diff` body (spec §2); `redacted` and
+/// `status` join them conditionally, on the same pattern: emit when the
+/// value carries information, stay silent when it does not. `redacted` is
+/// gated on being nonzero — it is security-relevant and must stay visible
+/// whenever redaction fired. `status` is gated on being anything other than
+/// `"completed"` — see below for why. Neither gate depends on `level`; both
+/// hold at every level. No `command` echo (the caller supplied it), no
+/// `pane` (the caller named it), and no `elapsed` below level 3, where it
+/// joins the same six generic `PaneInfo` columns `read`/`send` add there.
+/// Level 2 adds `before`/`after` via `extra_bodies`, per spec §1's ladder
+/// and verification criterion 6.
+///
+/// **`status` is shared by two commands with different contracts, so it
+/// cannot be either always-shown or always-hidden.** On the `tb run` path
+/// (`run.rs`) it is hardcoded to the constant `"completed"`, because that
+/// path calls `print_error` and exits on any failure before building a
+/// `RunResponse` — showing it unconditionally would violate spec
+/// verification criterion 1 (`tb run … "false"` at level 0 returns
+/// `exit_code` and `diff` and *nothing else*). On the `tb await` path
+/// (`await_cmd.rs`) it is `Handle.status`, which `capture.rs` sets to
+/// `"running"`, `"completed"`, `"cancelled"`, or `"pane_dead"` depending on
+/// how the awaited command resolved — genuinely variable, and exactly the
+/// kind of thing a caller needs to branch on. Gating on `!= "completed"`
+/// satisfies both: `tb run` never shows it (always `"completed"`), and
+/// `tb await` shows it exactly when it says something `exit_code` doesn't
+/// already cover (a normal completion is adequately described by
+/// `exit_code` alone). Task 9's `PollResponse`/`CancelResponse` share this
+/// shape and should keep `status` at level 0 unconditionally — they do not
+/// have a "completed and hardcoded" producer the way `RunResponse` does.
+///
+/// `before`/`after` ride `extra_bodies`, not `Payload`: `diff` already
+/// occupies this response's one `Payload` slot at every level (the trait
+/// allows exactly one payload per response — see `Payload`'s doc comment),
+/// so a second body needs the separate channel `extra_bodies` exists for.
+/// Both are `None` below level 2 (the call sites populate them only when
+/// their old `verbose` flag is set — Task 5 will thread `ctx.level` through
+/// instead), so `extra_bodies` reports nothing until level 2 even when
+/// `level >= 2` is passed, matching "adds nothing when there is nothing to
+/// add" rather than emitting an empty block.
+impl Render for RunResponse {
+    fn scalars(&self, level: u8) -> Vec<(&'static str, Scalar)> {
+        let mut scalars = vec![(
+            "exit_code",
+            match self.exit_code {
+                Some(code) => Scalar::Int(code as i64),
+                None => Scalar::Null,
+            },
+        )];
+        if self.redacted != 0 {
+            scalars.push(("redacted", Scalar::Int(self.redacted as i64)));
+        }
+        if self.status != "completed" {
+            scalars.push(("status", Scalar::Str(self.status.clone())));
+        }
+        if level >= 3 {
+            scalars.push(("elapsed", Scalar::Str(self.elapsed.clone())));
+            extend_pane_metadata(&mut scalars, &self.pane);
+        }
+        scalars
+    }
+
+    fn payload(&self, _level: u8) -> Payload<'_> {
+        Payload::Body(&self.diff)
+    }
+
+    fn payload_key(&self) -> &'static str {
+        "diff"
+    }
+
+    fn extra_bodies(&self, level: u8) -> Vec<(&'static str, &str)> {
+        let mut extras = Vec::new();
+        if level >= 2 {
+            if let Some(before) = &self.before {
+                extras.push(("before", before.as_str()));
+            }
+            if let Some(after) = &self.after {
+                extras.push(("after", after.as_str()));
+            }
+        }
+        extras
+    }
 }
 
 /// Response from `tb start`.
@@ -855,5 +1025,262 @@ mod tests {
             .expect("matches is a JSON array");
         assert_eq!(matches[0]["matched_line"], serde_json::json!("found this"));
         assert!(value.get("output").is_none());
+    }
+
+    #[test]
+    fn read_level0_is_content_only() {
+        let resp = ReadResponse {
+            pane: sample_pane("1"),
+            output: "line one\nline two".to_string(),
+            lines: 2,
+        };
+        let json = crate::render::json_out::json_out(&resp, 0);
+        let value: serde_json::Value = serde_json::from_str(&json).unwrap();
+        assert_eq!(value["output"], "line one\nline two");
+        assert!(
+            value.get("pane").is_none(),
+            "level 0 must not carry pane: {value}"
+        );
+        assert!(
+            value.get("lines").is_none(),
+            "level 0 must not carry lines: {value}"
+        );
+    }
+
+    #[test]
+    fn read_level3_adds_pane_metadata_not_identity() {
+        let resp = ReadResponse {
+            pane: sample_pane("1"),
+            output: "content".to_string(),
+            lines: 1,
+        };
+        let json = crate::render::json_out::json_out(&resp, 3);
+        let value: serde_json::Value = serde_json::from_str(&json).unwrap();
+        assert_eq!(value["title"], "my task title");
+        assert_eq!(value["host"], "dev-host");
+        assert!(
+            value.get("name").is_none() && value.get("stable_id").is_none(),
+            "read never echoes pane identity, even at level 3: {value}"
+        );
+    }
+
+    #[test]
+    fn send_level0_omits_pre_send_screen() {
+        let resp = SendResponse {
+            status: "sent".to_string(),
+            pane: sample_pane("1"),
+            before: "pre-send screen contents".to_string(),
+        };
+        let json = crate::render::json_out::json_out(&resp, 0);
+        let value: serde_json::Value = serde_json::from_str(&json).unwrap();
+        assert_eq!(value["status"], "sent");
+        assert!(
+            value.get("before").is_none(),
+            "level 0 must not carry the pre-send screen: {value}"
+        );
+    }
+
+    #[test]
+    fn send_level1_includes_pre_send_screen() {
+        let resp = SendResponse {
+            status: "sent".to_string(),
+            pane: sample_pane("1"),
+            before: "pre-send screen contents".to_string(),
+        };
+        let json = crate::render::json_out::json_out(&resp, 1);
+        let value: serde_json::Value = serde_json::from_str(&json).unwrap();
+        assert_eq!(value["status"], "sent");
+        assert_eq!(value["before"], "pre-send screen contents");
+    }
+
+    #[test]
+    fn run_level0_has_exit_code_and_diff_only() {
+        let resp = RunResponse {
+            status: "completed".to_string(),
+            command: "false".to_string(),
+            pane: sample_pane("1"),
+            before: None,
+            after: None,
+            diff: "some diff output".to_string(),
+            exit_code: Some(1),
+            redacted: 0,
+            elapsed: "0.3s".to_string(),
+        };
+        let json = crate::render::json_out::json_out(&resp, 0);
+        let value: serde_json::Value = serde_json::from_str(&json).unwrap();
+        assert_eq!(value["exit_code"], 1);
+        assert_eq!(value["diff"], "some diff output");
+        assert!(value.get("command").is_none(), "no command echo: {value}");
+        assert!(value.get("pane").is_none(), "no pane at level 0: {value}");
+        assert!(
+            value.get("elapsed").is_none(),
+            "no elapsed below level 3: {value}"
+        );
+        assert!(
+            value.get("before").is_none() && value.get("after").is_none(),
+            "before/after must not appear below level 2: {value}"
+        );
+        assert!(
+            value.get("status").is_none(),
+            "status is omitted when \"completed\" — verification criterion 1: {value}"
+        );
+    }
+
+    #[test]
+    fn run_level0_omits_status_when_completed() {
+        let resp = RunResponse {
+            status: "completed".to_string(),
+            command: "true".to_string(),
+            pane: sample_pane("1"),
+            before: None,
+            after: None,
+            diff: String::new(),
+            exit_code: Some(0),
+            redacted: 0,
+            elapsed: "0.1s".to_string(),
+        };
+        let json = crate::render::json_out::json_out(&resp, 0);
+        let value: serde_json::Value = serde_json::from_str(&json).unwrap();
+        assert!(
+            value.get("status").is_none(),
+            "status must be omitted when \"completed\": {value}"
+        );
+    }
+
+    #[test]
+    fn run_level0_includes_status_when_not_completed() {
+        let resp = RunResponse {
+            status: "cancelled".to_string(),
+            command: "sleep 100".to_string(),
+            pane: sample_pane("1"),
+            before: None,
+            after: None,
+            diff: String::new(),
+            exit_code: None,
+            redacted: 0,
+            elapsed: "0.1s".to_string(),
+        };
+        let json = crate::render::json_out::json_out(&resp, 0);
+        let value: serde_json::Value = serde_json::from_str(&json).unwrap();
+        assert_eq!(value["status"], "cancelled");
+    }
+
+    #[test]
+    fn run_omits_redacted_when_zero() {
+        let resp = RunResponse {
+            status: "completed".to_string(),
+            command: "true".to_string(),
+            pane: sample_pane("1"),
+            before: None,
+            after: None,
+            diff: String::new(),
+            exit_code: Some(0),
+            redacted: 0,
+            elapsed: "0.1s".to_string(),
+        };
+        let json = crate::render::json_out::json_out(&resp, 0);
+        let value: serde_json::Value = serde_json::from_str(&json).unwrap();
+        assert!(
+            value.get("redacted").is_none(),
+            "redacted must be omitted when zero: {value}"
+        );
+    }
+
+    #[test]
+    fn run_includes_redacted_when_nonzero() {
+        let resp = RunResponse {
+            status: "completed".to_string(),
+            command: "echo secret".to_string(),
+            pane: sample_pane("1"),
+            before: None,
+            after: None,
+            diff: "***REDACTED***".to_string(),
+            exit_code: Some(0),
+            redacted: 2,
+            elapsed: "0.1s".to_string(),
+        };
+        let json = crate::render::json_out::json_out(&resp, 0);
+        let value: serde_json::Value = serde_json::from_str(&json).unwrap();
+        assert_eq!(value["redacted"], 2);
+    }
+
+    #[test]
+    fn run_level3_adds_elapsed_and_pane_metadata() {
+        let resp = RunResponse {
+            status: "completed".to_string(),
+            command: "true".to_string(),
+            pane: sample_pane("1"),
+            before: None,
+            after: None,
+            diff: String::new(),
+            exit_code: Some(0),
+            redacted: 0,
+            elapsed: "0.4s".to_string(),
+        };
+        let json = crate::render::json_out::json_out(&resp, 3);
+        let value: serde_json::Value = serde_json::from_str(&json).unwrap();
+        assert_eq!(value["elapsed"], "0.4s");
+        assert_eq!(value["title"], "my task title");
+        assert!(
+            value.get("name").is_none() && value.get("stable_id").is_none(),
+            "run never echoes pane identity: {value}"
+        );
+    }
+
+    fn run_with_before_after() -> RunResponse {
+        RunResponse {
+            status: "completed".to_string(),
+            command: "true".to_string(),
+            pane: sample_pane("1"),
+            before: Some("pane before the run".to_string()),
+            after: Some("pane after the run".to_string()),
+            diff: "the diff".to_string(),
+            exit_code: Some(0),
+            redacted: 0,
+            elapsed: "0.2s".to_string(),
+        }
+    }
+
+    #[test]
+    fn run_level2_includes_before_and_after() {
+        let resp = run_with_before_after();
+
+        for level in [0u8, 1] {
+            let json = crate::render::json_out::json_out(&resp, level);
+            let value: serde_json::Value = serde_json::from_str(&json).unwrap();
+            assert!(
+                value.get("before").is_none() && value.get("after").is_none(),
+                "before/after must not appear at level {level}: {value}"
+            );
+        }
+
+        let json = crate::render::json_out::json_out(&resp, 2);
+        let value: serde_json::Value = serde_json::from_str(&json).unwrap();
+        assert_eq!(value["before"], "pane before the run");
+        assert_eq!(value["after"], "pane after the run");
+    }
+
+    #[test]
+    fn run_level2_json_has_separate_keys() {
+        let resp = run_with_before_after();
+        let json = crate::render::json_out::json_out(&resp, 2);
+        let value: serde_json::Value = serde_json::from_str(&json).unwrap();
+        assert_eq!(value["diff"], "the diff");
+        assert_eq!(value["before"], "pane before the run");
+        assert_eq!(value["after"], "pane after the run");
+        assert_ne!(value["diff"], value["before"]);
+        assert_ne!(value["before"], value["after"]);
+    }
+
+    /// Pins the text backend's extra-body delimiter (`--- {key} ---`, set
+    /// off by a blank line on each side) so it cannot drift silently.
+    #[test]
+    fn run_level2_text_delimits_before_and_after() {
+        let resp = run_with_before_after();
+        let out = crate::render::text::text(&resp, 2);
+        assert_eq!(
+            out,
+            "exit_code=0\n\nthe diff\n\n--- before ---\npane before the run\n\n--- after ---\npane after the run"
+        );
     }
 }

@@ -102,8 +102,11 @@ pub trait Render {
     fn scalars(&self, level: u8) -> Vec<(&'static str, Scalar)>;
     fn payload(&self, _level: u8) -> Payload<'_> { Payload::None }
     fn payload_key(&self) -> &'static str { "output" }
+    fn extra_bodies(&self, _level: u8) -> Vec<(&'static str, &str)> { Vec::new() }
 }
 ```
+
+**Why `extra_bodies` exists.** A response has one `Payload`, but the ladder at level 2 adds `before` *and* `after` captures on top of a primary body that is already occupied — `run`'s `diff` claims the payload slot, so `before`/`after` have nowhere to go. Without this, level 2 could not be implemented at all and verification criterion 6 would be unsatisfiable. It is separate from `payload` rather than replacing it because the primary payload is what a command is *for*, while these are debugging extras: text renders the payload bare and labels each extra, and CSV ignores extras entirely since it is table-only.
 
 Contract, which the format backends rely on and the tests must pin:
 - `scalars` returns them in **emission order**; text renders them in that order.

@@ -7,7 +7,9 @@ use serde_json::{Map, Value};
 /// quoted string. `Payload::Body` nests as a string under
 /// `Render::payload_key()`; `Payload::Table` nests under the same key as an
 /// array of objects keyed by header (see `table_to_value` for how a ragged
-/// table is handled).
+/// table is handled). Each `Render::extra_bodies` entry becomes its own
+/// top-level string field, keyed by the name the response gives it (e.g.
+/// `run`'s `before`/`after` alongside its `diff`).
 ///
 /// This function returns a bare `String`, not a `Result` — unlike
 /// `csv_out`, which rejects a ragged table outright. That divergence is
@@ -16,22 +18,50 @@ use serde_json::{Map, Value};
 /// detection in costs nothing. `json_out` has no error case in its
 /// signature and adding one solely for this would ripple through every
 /// caller, so it degrades instead — see `table_to_value`.
+///
+/// `scalars`, `payload_key()`, and `extra_bodies` all insert into the same
+/// `Map`, so a name colliding across those three sources would silently
+/// clobber an earlier entry — most dangerously a typed `Scalar` overwritten
+/// by a plain `extra_bodies` string, reintroducing the
+/// `"exit_code": "0"`-style stringification `Scalar` exists to prevent, with
+/// no signal that it happened. `Map::insert` returns the prior value on a
+/// collision, so every insertion below checks it came back `None`, in the
+/// same spirit as `Table::new`'s row-width assertion: a debug-only guard
+/// against a mistake in a `Render` impl, not a runtime error path.
 pub fn json_out(response: &dyn Render, level: u8) -> String {
     let mut obj = Map::new();
     for (key, value) in response.scalars(level) {
-        obj.insert(key.to_string(), scalar_to_value(value));
+        let prev = obj.insert(key.to_string(), scalar_to_value(value));
+        debug_assert!(
+            prev.is_none(),
+            "duplicate scalar key `{key}` in Render::scalars"
+        );
     }
     match response.payload(level) {
         Payload::None => {}
         Payload::Body(body) => {
-            obj.insert(
-                response.payload_key().to_string(),
-                Value::String(body.to_string()),
+            let key = response.payload_key();
+            let prev = obj.insert(key.to_string(), Value::String(body.to_string()));
+            debug_assert!(
+                prev.is_none(),
+                "payload_key `{key}` collides with an existing scalar key"
             );
         }
         Payload::Table(table) => {
-            obj.insert(response.payload_key().to_string(), table_to_value(&table));
+            let key = response.payload_key();
+            let prev = obj.insert(key.to_string(), table_to_value(&table));
+            debug_assert!(
+                prev.is_none(),
+                "payload_key `{key}` collides with an existing scalar key"
+            );
         }
+    }
+    for (key, body) in response.extra_bodies(level) {
+        let prev = obj.insert(key.to_string(), Value::String(body.to_string()));
+        debug_assert!(
+            prev.is_none(),
+            "extra_bodies key `{key}` collides with an existing scalar/payload key"
+        );
     }
     Value::Object(obj).to_string()
 }

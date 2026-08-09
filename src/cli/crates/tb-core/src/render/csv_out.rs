@@ -21,7 +21,9 @@ pub enum CsvPayloadError {
 /// `Table::headers`, then one row per `Table::rows`, written through the
 /// `csv` crate so cells containing commas, quotes, or newlines quote
 /// correctly. Scalars are not part of CSV output — for tabular commands the
-/// table headers are the fields (spec §3).
+/// table headers are the fields (spec §3). `Render::extra_bodies` is
+/// likewise ignored: CSV is table-only, and a tabular response has no
+/// occasion to also carry named text blobs.
 ///
 /// Errors if the response's payload at this level is `None` or `Body`, or
 /// if a row's width doesn't match the header count.
