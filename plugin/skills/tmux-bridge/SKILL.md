@@ -18,6 +18,7 @@ Work alongside the user in their tmux sessions. Both sides see the same panes.
 | Check a pane's state before touching it (host, cwd, kind) | `tb status <name>` |
 | Run a shell command and capture output + exit code | `tb run <name> "<cmd>"` (sync) or `tb start`/`tb await` (long) |
 | Send a keystroke/line to a REPL/TUI/prompt | `tb send <name> "<text>"` |
+| Confirm text you already sent (`--no-enter`) actually submitted | `tb submit <name>` |
 | Keep a large result out of context | add `--report` to any command, then Read/Grep the `report` path |
 | Interrupt or signal a pane | `tb signal <name> <key>` |
 | Handle a password/secret prompt | `tb vault …` |
@@ -39,7 +40,8 @@ Field names below are the **level-0** (default) shape — see **Verbosity and ou
 | `tb await <handle> [--timeout N]` | Block until an async command completes; returns `diff` + `exit_code`. |
 | `tb watch <name> [--until <regex>] [--idle <ms>]` | Block until the pane's *screen* satisfies a predicate — `--until` matches a regex and reports the matched line, `--idle` returns once the screen has gone quiet; neither given defaults to `--idle 500`; `--timeout` defaults to 60s. Returns a delta like `read` (see **Screen deltas** below). **`await` blocks on a handle, `watch` blocks on a pane** — different object, pick by what you're waiting for. Guarded on agent panes like `send`/`read`/`run`/`start`. |
 | `tb cancel <handle>` | Interrupt an async command (sends C-c). |
-| `tb send <name> "<text>"` | Send literal text, no command-capture. Level 0 returns `status`, `view`, `delta` (see **Screen deltas** below) — add `-v` to also get the pre-send screen (the ANSI-stripped pane snapshot captured *immediately before* the text was sent, useful for confirming the pane wasn't showing an unexpected dialog). |
+| `tb send <name> "<text>"` | Send literal text, then transmit Enter and verify it actually submitted (see **Did it actually submit?** below). Level 0 returns `status`, `view`, `delta`, `submit_status` — add `-v` to also get the pre-send screen (the ANSI-stripped pane snapshot captured *immediately before* the text was sent, useful for confirming the pane wasn't showing an unexpected dialog). `tb send <name> "<text>" --no-enter` sends the text only, with no verification — follow it with `tb submit` when you're ready to confirm. |
+| `tb submit <name> [--timeout N]` | Transmit Enter and report whether the pending text from the last `send` on this pane/view was actually submitted: `status` is `submitted`, `not_submitted`, or `unclear`. `tb send` already calls this for you unless you passed `--no-enter` — reach for it directly only after a `--no-enter` send. Guarded on agent panes like `send`/`read`/`run`/`start`/`watch`. |
 | `tb read <name> [--lines N] [--as <view>]` | Read current pane contents — the full screen on a fresh view, the delta since it once you thread `--as` (see **Screen deltas** below). `tb run` returns command output already; `tb send` doesn't return the post-send screen — reach for `read` when you need the *current* screen after interacting. |
 | `tb signal <name> <key>` | Send a signal key: `C-c`, `Escape`, `C-d` (only on explicit user request). |
 | `tb init [--zsh\|--bash\|--fish]` | Print shell integration to source. Enables invisible exit-code capture for a local shell (command sent verbatim, no marker in history). |
@@ -66,13 +68,21 @@ Reach for `--format json` whenever you need to parse a field programmatically ra
 
 ## Screen deltas: `--as` and `tb watch`
 
-`read`, `send`, and `watch` accept `--as <view>` — a name for tb's memory of the last screen it showed *this caller* for *this pane*. Pass a name you've used before and you get the delta since then (`delta=none|append|diff` plus `output`); omit it and tb mints one, returning `view=<name>` in the response for you to thread into the next call. `--full` (on `read`/`send`) returns the whole screen and resets the named view.
+`read`, `send`, `watch`, and `submit` accept `--as <view>` — a name for tb's memory of the last screen it showed *this caller* for *this pane*. Pass a name you've used before and you get the delta since then (`delta=none|append|diff` plus `output`); omit it and tb mints one, returning `view=<name>` in the response for you to thread into the next call. `--full` (on `read`/`send`) returns the whole screen and resets the named view.
 
 **Thread the name or get nothing.** A caller that drops the returned `view` — never passing `--as` again — gets a full screen (or a fresh `delta=none`) every single call, the same cost as before this existed. The mechanism itself is safe under concurrency: two agents driving the same pane hold separate views, and neither steals the other's baseline. Getting the savings is purely a matter of carrying the name forward — tb can't enforce that part.
 
 Measured on a real pane: first `tb read` 7,782 bytes; a second `tb read` against the same view with the screen unchanged, 40 bytes (`delta=none`). A ten-call poll loop drops from roughly 78 KB to 8 KB. Don't expect `delta=append` often against a live terminal, though — a real capture ends on the cursor row, which is itself mutating, so most genuine changes come back as `diff` rather than `append`. `diff` is still far smaller than a whole screen, and `delta=none` — the common case when polling a settled pane — is where most of the saving actually comes from.
 
 **`send` is deliberately asymmetric with `read`/`watch`.** A first `send` on a fresh view returns `delta=none` and an *empty* body — it captures the pre-send screen as the new baseline but does not print it, because `send` is not a read command and dumping a screen on every send defeats the point. `read` and `watch` on a fresh view return the full screen instead, since content is what they're for. Want the pre-send screen anyway? `-v` still returns it.
+
+## Did it actually submit?
+
+**`status=sent` only ever meant "the transmit call succeeded" — it never meant "the pane acted on it."** Some TUIs (verified live against the ratatui-based OpenAI Codex CLI) treat an Enter that arrives immediately after a burst of text as a pasted newline, not a submit keystroke — the text sits unconfirmed in the input box while the old `tb send` reported success and moved on. This is TUI-dependent, not universal (a plain shell always submits; Gemini/antigravity's CLI accepted the identical send fine) — but you can't tell which situation you're in just from `status=sent`.
+
+`tb send` (no `--no-enter`) now composes a verification step automatically and returns `submit_status`: `submitted`, `not_submitted`, or `unclear`. **Check it — don't assume success from `status=sent` alone.** `unclear` is a real, honest outcome (nothing was pending to check, most often after `--no-enter`, or the check genuinely couldn't tell) — never treat it as either success or failure. On `not_submitted`, `tb` does **not** auto-retry (re-sending Enter to a TUI that actually did submit risks firing a second, empty prompt) — decide the remediation yourself: a plain `tb submit <name>` retry, or falling back to whatever the specific TUI expects.
+
+`submit_status` is absent (not present at all) when you passed `--no-enter` — nothing was transmitted yet, so there was nothing to verify. Reach for `tb submit <name>` directly once you're ready to confirm.
 
 ## Keeping results out of context: `--report`
 
@@ -87,7 +97,7 @@ Reports older than 1 hour are swept automatically.
 ## Core rules
 
 1. **`tb status` before first interaction** with any pane — know the host, cwd, and `kind`.
-2. **A pane with a `peer` is addressed with `SendMessage`, not `send`/`read`/`run`/`start`/`watch`.** `tb status`/`tb list` report `kind: agent` and a `peer` name for a pane running another Claude Code session — reach it over cross-session messaging, not by driving or scraping its screen. Those five commands refuse on such a pane and name the peer in the error. See **Agent panes** below for `--force`, setup, and this detection's limits.
+2. **A pane with a `peer` is addressed with `SendMessage`, not `send`/`read`/`run`/`start`/`watch`/`submit`.** `tb status`/`tb list` report `kind: agent` and a `peer` name for a pane running another Claude Code session — reach it over cross-session messaging, not by driving or scraping its screen. Those six commands refuse on such a pane and name the peer in the error. See **Agent panes** below for `--force`, setup, and this detection's limits.
 3. **Pick the command for the pane kind.** `agent` → `SendMessage`, never `tb`. `shell`/`ssh` → `tb run`. `repl`/`tui` → `tb send`/`tb read`/`tb watch`. `tb status` tells you the kind.
 4. **Never inject your own markers.** Do not append `; echo $?`, `echo __DONE__`, or similar — `tb run` returns `exit_code` directly.
 5. **Never `sleep` to wait.** `tb run` blocks until a shell command finishes; `tb start`/`tb await` handle long ones; `tb watch` blocks on a pane's *screen* reaching a state — reach for it on a REPL/TUI, where there's no command or exit code to wait on. (A hook blocks `sleep` between tb calls.)
@@ -99,20 +109,20 @@ Reports older than 1 hour are swept automatically.
 
 ## Agent panes
 
-`tb status`/`tb list` classify a pane `agent`, above every other kind, when it resolves to a live Claude Code session in the session registry — `peer` is the name to `SendMessage`. `send`/`read`/`run`/`start`/`watch` refuse on it (core rule 2); `signal`/`status`/`list`/`mark`/`unmark`/`clear`/`prune` never check for a peer at all. `watch` is guarded for the same reason as the others — watching a screen is exactly what an agent pane should route through `SendMessage` for instead.
+`tb status`/`tb list` classify a pane `agent`, above every other kind, when it resolves to a live Claude Code session in the session registry — `peer` is the name to `SendMessage`. `send`/`read`/`run`/`start`/`watch`/`submit` refuse on it (core rule 2); `signal`/`status`/`list`/`mark`/`unmark`/`clear`/`prune` never check for a peer at all. `watch`/`submit` are guarded for the same reason as the others — watching or driving a pane's screen is exactly what an agent pane should route through `SendMessage` for instead.
 
 **Workflow: discover, message, poll — don't wait on silence.**
 
-1. `tb status <name>` — if `kind` is `agent`, that's your signal to reach the pane with `SendMessage`, not `tb send`/`read`/`run`/`start`/`watch`.
+1. `tb status <name>` — if `kind` is `agent`, that's your signal to reach the pane with `SendMessage`, not `tb send`/`read`/`run`/`start`/`watch`/`submit`.
 2. `SendMessage`, addressed to `peer` (the session name from step 1).
 3. **Do not treat silence as progress.** A blocked agent cannot tell you it is blocked — it just never replies, which looks identical to "still working." Poll `tb status` again and read `peer_status`, `peer_waiting_for`, and `peer_in_state_secs` (all level 0, next to `peer_status`) instead of waiting on a reply that may never come.
 4. `peer_waiting_for` present, or a large `peer_in_state_secs`, means the peer is wedged, not busy — say so and get a human, rather than continuing to poll. Real case: a session sat at `waitingFor: "permission prompt"` for `peer_in_state_secs: 150656` (almost 42 hours) with nobody aware, because nothing about a silent pane distinguishes "about to reply" from "stuck since yesterday."
 5. Need to know what the peer actually did, off-screen? `peer_transcript` (level 1, `-v`) is the path to its full JSONL transcript — `Read`/`Grep` it directly, no polling required.
 6. If the worker runs unattended in `bypassPermissions` mode, set `crossSessionInbound: accept` in its settings first (see below) — otherwise your `SendMessage` sits behind an approval dialog nobody answers.
 
-**`--force`'s second meaning.** The global `--force` flag already means "operate on an unregistered pane"; on `send`/`read`/`run`/`start`/`watch` it additionally bypasses the agent-pane refusal, driving the pane's screen directly instead of messaging it:
+**`--force`'s second meaning.** The global `--force` flag already means "operate on an unregistered pane"; on `send`/`read`/`run`/`start`/`watch`/`submit` it additionally bypasses the agent-pane refusal, driving the pane's screen directly instead of messaging it:
 
-- It gates only `send`/`read`/`run`/`start`/`watch`. `tb signal` is **never** gated, forced or not — sending `C-c`/`Escape` to a stuck agent is legitimate and has no messaging equivalent.
+- It gates only `send`/`read`/`run`/`start`/`watch`/`submit`. `tb signal` is **never** gated, forced or not — sending `C-c`/`Escape` to a stuck agent is legitimate and has no messaging equivalent.
 - A forced `tb start` in **text** format still prints only the bare handle — it does NOT show `peer`, even though the send it performs succeeded on an agent pane. That asymmetry is deliberate: `HANDLE=$(tb start …)` breaks on any second line. Pass `--format json` if you need `peer` on a forced `start`.
 - Legitimate reasons to force: driving the target session's own TUI menus, or answering a dialog `SendMessage` can't reach.
 

@@ -7,6 +7,7 @@ mod test_registration_gate;
 mod test_run;
 mod test_send;
 mod test_start;
+mod test_submit;
 mod test_async;
 mod test_vault;
 mod test_heuristic;

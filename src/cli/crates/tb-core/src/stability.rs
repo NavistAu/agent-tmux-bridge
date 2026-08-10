@@ -40,7 +40,10 @@ impl Stability {
 
     /// Line indices that changed in at least `VOLATILE_THRESHOLD` of the
     /// transitions between consecutive samples currently in the window.
-    fn volatile_lines(&self) -> HashSet<usize> {
+    /// `pub(crate)`: `submit.rs` reuses this after its own settle loop to
+    /// tell a genuine content change (evidence of a submit) apart from
+    /// churn on an unrelated animated line.
+    pub(crate) fn volatile_lines(&self) -> HashSet<usize> {
         let mut change_counts: HashMap<usize, usize> = HashMap::new();
         let mut prev: Option<&Vec<String>> = None;
         for sample in &self.samples {

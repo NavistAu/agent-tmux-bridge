@@ -545,6 +545,14 @@ pub struct SendResponse {
     /// call, unlike `read` (spec §2). A caller that wants the pre-send
     /// screen regardless passes `-v` for `before`.
     pub output: String,
+    /// The `tb submit` tri-state verdict for the Enter this call composed
+    /// in (tranche F): `"submitted"`, `"not_submitted"`, or `"unclear"`.
+    /// `None` when `--no-enter` was passed — `send` only runs the check
+    /// when it actually transmits Enter, since there is nothing yet to
+    /// verify otherwise. See `commands::submit` and
+    /// `docs/superpowers/specs/2026-08-11-tb-submit-design.md`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub submit_status: Option<String>,
     /// `Some` only when `--force` bypassed the agent-pane guard (spec §3, §4
     /// — `send` refuses outright otherwise, so this response is never even
     /// built for an unforced agent pane).
@@ -552,17 +560,23 @@ pub struct SendResponse {
     pub peer: Option<Session>,
 }
 
-/// Level 0: `status`, `view`, `delta`, and the `output` delta body (spec
-/// §4a) — no pre-send screen. `output` occupies this response's one
-/// `Payload` slot at every level (unlike before this tranche, when the slot
-/// held `before` and only appeared from level 1). `before` moves to
-/// `extra_bodies`, unchanged in when it appears (level >= 1, `-v`) but no
-/// longer riding `payload` — a response has exactly one `Payload` slot (see
-/// `Payload`'s doc comment), and that slot is `output` now, the same
-/// `extra_bodies`-for-a-second-body pattern `RunResponse` uses for
-/// `before`/`after` alongside `diff`. Level 3 adds the same six generic
-/// `PaneInfo` columns `read`/`run` add there; `name`/`stable_id` are
-/// omitted for the same "caller already named this pane" reason as `read`.
+/// Level 0: `status`, `view`, `delta`, `submit_status` (when present), and
+/// the `output` delta body (spec §4a) — no pre-send screen. `output`
+/// occupies this response's one `Payload` slot at every level (unlike
+/// before this tranche, when the slot held `before` and only appeared from
+/// level 1). `before` moves to `extra_bodies`, unchanged in when it appears
+/// (level >= 1, `-v`) but no longer riding `payload` — a response has
+/// exactly one `Payload` slot (see `Payload`'s doc comment), and that slot
+/// is `output` now, the same `extra_bodies`-for-a-second-body pattern
+/// `RunResponse` uses for `before`/`after` alongside `diff`. Level 3 adds
+/// the same six generic `PaneInfo` columns `read`/`run` add there;
+/// `name`/`stable_id` are omitted for the same "caller already named this
+/// pane" reason as `read`.
+///
+/// `submit_status` (tranche F) is omitted, not nulled, when absent — the
+/// same "nothing to report" reasoning `WatchResponse.matched` already
+/// applies to a scalar on a single-response struct, rather than `PaneInfo`'s
+/// always-present-nullable table-row fields.
 impl Render for SendResponse {
     fn scalars(&self, level: u8) -> Vec<(&'static str, Scalar)> {
         let mut scalars = vec![
@@ -570,6 +584,9 @@ impl Render for SendResponse {
             ("view", Scalar::Str(self.view.clone())),
             ("delta", Scalar::Str(self.delta.clone())),
         ];
+        if let Some(s) = &self.submit_status {
+            scalars.push(("submit_status", Scalar::Str(s.clone())));
+        }
         extend_peer(&mut scalars, &self.peer, level);
         if level >= 3 {
             extend_pane_metadata(&mut scalars, &self.pane);
@@ -633,6 +650,54 @@ impl Render for WatchResponse {
         if let Some(m) = &self.matched {
             scalars.push(("matched", Scalar::Str(m.clone())));
         }
+        extend_peer(&mut scalars, &self.peer, level);
+        if level >= 3 {
+            extend_pane_metadata(&mut scalars, &self.pane);
+        }
+        scalars
+    }
+
+    fn payload(&self, _level: u8) -> Payload<'_> {
+        Payload::Body(&self.output)
+    }
+}
+
+/// Response from `tb submit` (tranche F).
+#[derive(Debug, Serialize)]
+pub struct SubmitResponse {
+    /// The tri-state verdict: `"submitted"`, `"not_submitted"`, or
+    /// `"unclear"` — see `submit::SubmitStatus` and
+    /// `docs/superpowers/specs/2026-08-11-tb-submit-design.md`.
+    pub status: String,
+    pub pane: PaneInfo,
+    /// The view slot this call judged against and advanced (spec §2/§4,
+    /// extended by tranche F). Minted when `--as` is omitted, same as
+    /// `read`/`send`/`watch`.
+    pub view: String,
+    /// `"none"`, `"append"`, or `"diff"` (spec §3/§4a) — between the view's
+    /// stored baseline (the screen just before Enter was sent) and the
+    /// settled screen after it.
+    pub delta: String,
+    pub output: String,
+    /// `Some` only when `--force` bypassed the agent-pane guard (spec §3, §4
+    /// — see `SendResponse.peer`).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub peer: Option<Session>,
+}
+
+/// Level 0: `status`, `view`, `delta`, and the `output` delta body — the
+/// same shape `WatchResponse` uses for its own `view`/`delta`/`output`
+/// triple, with `status` (the tri-state) standing in for `matched`. Level 3
+/// adds the same six generic `PaneInfo` columns other single-pane responses
+/// add there; no `name`/`stable_id`, same "caller already named this pane"
+/// reason as `read`/`send`/`watch`.
+impl Render for SubmitResponse {
+    fn scalars(&self, level: u8) -> Vec<(&'static str, Scalar)> {
+        let mut scalars = vec![
+            ("status", Scalar::Str(self.status.clone())),
+            ("view", Scalar::Str(self.view.clone())),
+            ("delta", Scalar::Str(self.delta.clone())),
+        ];
         extend_peer(&mut scalars, &self.peer, level);
         if level >= 3 {
             extend_pane_metadata(&mut scalars, &self.pane);
@@ -1842,6 +1907,7 @@ mod tests {
             view: "myview".to_string(),
             delta: "none".to_string(),
             output: String::new(),
+            submit_status: None,
             peer: None,
         };
         let json = crate::render::json_out::json_out(&resp, 0);
@@ -1854,6 +1920,27 @@ mod tests {
             value.get("before").is_none(),
             "level 0 must not carry the pre-send screen: {value}"
         );
+        assert!(
+            value.get("submit_status").is_none(),
+            "submit_status must be omitted, not null, when --no-enter skipped verification: {value}"
+        );
+    }
+
+    #[test]
+    fn send_level0_includes_submit_status_when_present() {
+        let resp = SendResponse {
+            status: "sent".to_string(),
+            pane: sample_pane("1"),
+            before: "pre-send screen contents".to_string(),
+            view: "myview".to_string(),
+            delta: "none".to_string(),
+            output: String::new(),
+            submit_status: Some("not_submitted".to_string()),
+            peer: None,
+        };
+        let json = crate::render::json_out::json_out(&resp, 0);
+        let value: serde_json::Value = serde_json::from_str(&json).unwrap();
+        assert_eq!(value["submit_status"], "not_submitted");
     }
 
     #[test]
@@ -1865,6 +1952,7 @@ mod tests {
             view: "myview".to_string(),
             delta: "none".to_string(),
             output: String::new(),
+            submit_status: None,
             peer: None,
         };
         let json = crate::render::json_out::json_out(&resp, 1);
@@ -2877,6 +2965,7 @@ mod tests {
             view: "myview".to_string(),
             delta: "none".to_string(),
             output: String::new(),
+            submit_status: None,
             peer: Some(sample_peer()),
         };
         let json = crate::render::json_out::json_out(&resp, 0);

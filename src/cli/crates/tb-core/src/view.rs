@@ -45,6 +45,16 @@ pub struct View {
     pub revision: u64,
     /// ANSI-stripped screen text as of `captured_at`.
     pub screen: String,
+    /// Text `tb send` transmitted immediately before `screen` was captured,
+    /// still sitting unconfirmed in the pane (tranche F). `tb submit` reads
+    /// this to check whether that text is still at the position it occupied
+    /// in `screen` without the caller repeating it. Cleared (`None`) once
+    /// `submit` has judged it one way or the other, and always `None` for a
+    /// baseline written by `read`/`watch`, which never have pending text.
+    /// `#[serde(default)]` so a view file written before this field existed
+    /// deserializes as `None` rather than failing.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pending_text: Option<String>,
 }
 
 /// Validate a caller-supplied view name before any filesystem access.
@@ -153,13 +163,24 @@ pub fn save(v: &View) -> Result<()> {
 /// Persist `screen` as the new baseline for `view` on `pane`, bumping
 /// `revision` from `prior` (or starting at 1 if `prior` is `None`).
 ///
-/// Used by `read`/`send`/`watch` (tranche B, task 6/7) after each has
-/// already decided what the caller's new baseline should be — the delta
-/// computation itself (which may deliberately ignore `prior` when `--full`
-/// is given) happens in the caller, not here. `prior` is taken by reference
-/// purely so callers that already loaded a `View` for delta purposes don't
-/// have to clone or re-load it just to read `.revision`.
-pub fn advance(pane: &PaneId, view: &str, prior: Option<&View>, screen: &str) -> Result<()> {
+/// Used by `read`/`send`/`watch`/`submit` (tranche B, task 6/7; tranche F)
+/// after each has already decided what the caller's new baseline should
+/// be — the delta computation itself (which may deliberately ignore `prior`
+/// when `--full` is given) happens in the caller, not here. `prior` is taken
+/// by reference purely so callers that already loaded a `View` for delta
+/// purposes don't have to clone or re-load it just to read `.revision`.
+///
+/// `pending_text` becomes the new `View.pending_text`: `Some(text)` when
+/// `send` just transmitted `text` and is handing this baseline to `submit`
+/// to check; `None` for every other caller (`read`, `watch`, and `submit`
+/// itself once it has judged the outcome one way or the other).
+pub fn advance(
+    pane: &PaneId,
+    view: &str,
+    prior: Option<&View>,
+    screen: &str,
+    pending_text: Option<String>,
+) -> Result<()> {
     let server_pid = tmux::server_pid()?
         .trim()
         .parse::<u32>()
@@ -176,6 +197,7 @@ pub fn advance(pane: &PaneId, view: &str, prior: Option<&View>, screen: &str) ->
         captured_at,
         revision,
         screen: screen.to_string(),
+        pending_text,
     })
 }
 
@@ -219,6 +241,7 @@ mod tests {
             captured_at: 1_000_000.0,
             revision: 1,
             screen: "line one\nline two".to_string(),
+            pending_text: None,
         }
     }
 
@@ -344,5 +367,35 @@ mod tests {
         assert_eq!(raw2.revision, 7);
         let _ = std::fs::remove_file(&p1);
         let _ = std::fs::remove_file(&p2);
+    }
+
+    #[test]
+    fn pending_text_round_trips_through_save_and_load_json() {
+        let v = View {
+            pending_text: Some("echo hello".to_string()),
+            ..test_view("%9006", "pending-text-view")
+        };
+        save(&v).unwrap();
+        let path = views_dir().join(view_filename(v.server_pid, &v.pane_id, &v.view));
+        let raw: View = serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+        assert_eq!(raw.pending_text.as_deref(), Some("echo hello"));
+        let _ = std::fs::remove_file(&path);
+    }
+
+    #[test]
+    fn missing_pending_text_field_deserializes_to_none() {
+        // A view file written before tranche F has no `pending_text` key at
+        // all; `#[serde(default)]` must degrade that to `None` rather than
+        // failing to parse.
+        let json = r#"{
+            "server_pid": 12345,
+            "pane_id": "%9007",
+            "view": "pre-tranche-f-view",
+            "captured_at": 1000000.0,
+            "revision": 1,
+            "screen": "line one"
+        }"#;
+        let v: View = serde_json::from_str(json).unwrap();
+        assert_eq!(v.pending_text, None);
     }
 }

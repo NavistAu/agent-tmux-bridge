@@ -79,7 +79,7 @@ pub fn run(
         .unwrap_or_default();
     let (delta_label, output) = delta::compute(&baseline, &content).into_parts();
 
-    if let Err(e) = view::advance(&pane_id, &view_name, stored.as_ref(), &content) {
+    if let Err(e) = view::advance(&pane_id, &view_name, stored.as_ref(), &content, None) {
         tb_core::output::print_error(&e.to_string());
     }
 

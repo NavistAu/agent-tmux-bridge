@@ -3,12 +3,20 @@ use tb_core::delta;
 use tb_core::output::{emit, OutputCtx, SendResponse};
 use tb_core::pane;
 use tb_core::session::{self, GuardOutcome};
+use tb_core::submit::{settle, submit_pane};
 use tb_core::tmux;
 use tb_core::view;
 
 /// Lines of visible-screen scrollback captured for the pre-send snapshot.
 /// Matches `tb read`'s default window — enough to see a dialog/prompt.
 const BEFORE_LINES: u32 = 50;
+
+/// Default settle/verify timeout, matching `tb submit`'s own CLI default.
+/// `send` has no `--timeout` flag of its own — exceeding this indicates a
+/// pane that never settles at all, worth surfacing as an error the same way
+/// `tb submit`/`tb watch` do. Bounds both the post-text settle wait below
+/// and the composed `submit_pane` call.
+const SETTLE_TIMEOUT_SECS: u64 = 60;
 
 #[allow(clippy::too_many_arguments)]
 pub fn run(
@@ -83,19 +91,61 @@ pub fn run(
         delta::compute(&baseline, &before).into_parts()
     };
 
-    if let Err(e) = view::advance(&pane_id, &view_name, stored.as_ref(), &before) {
-        tb_core::output::print_error(&e.to_string());
-    }
-
     if let Err(e) = tmux::send_keys(&pane_id, text, true) {
         tb_core::output::print_error(&e.to_string());
     }
 
-    if !no_enter {
-        if let Err(e) = tmux::send_enter(&pane_id) {
-            tb_core::output::print_error(&e.to_string());
-        }
+    // Wait for the pane to actually render the text before capturing the
+    // baseline `submit` will judge against (tranche F). Capturing on the
+    // instant right after `send_keys` returns races the pane's own render
+    // cycle — a TUI slower than instant to paint (verified live against
+    // the ratatui-based OpenAI Codex CLI) can still show the pre-send
+    // screen at that point, so `text` isn't in the baseline at all and the
+    // later `submit` call can only report `unclear` ("no position to
+    // check"), even though the send/submit genuinely worked. `settle`
+    // (shared with `submit_pane`'s own post-Enter wait) fixes this and, as
+    // a side effect of requiring continuous stability for a full
+    // `SETTLE_IDLE_MS`, also guarantees a real gap before the Enter sent
+    // below — the fix for the *other* bug this tranche closes: a burst of
+    // text immediately followed by Enter reads as a paste to some TUIs, and
+    // an Enter inside a paste is a newline, not a submit. One wait serves
+    // both purposes; a fixed sleep here would only have served the second,
+    // and was replaced for exactly that reason.
+    let (after_send, _) = match settle(
+        &pane_id,
+        &before,
+        std::time::Duration::from_secs(SETTLE_TIMEOUT_SECS),
+    ) {
+        Ok(r) => r,
+        Err(e) => tb_core::output::print_error(&e.to_string()),
+    };
+
+    // Advance the view to *this* post-send screen rather than the pre-send
+    // one (tranche F) — this is the baseline `submit` needs.
+    if let Err(e) = view::advance(
+        &pane_id,
+        &view_name,
+        stored.as_ref(),
+        &after_send,
+        Some(text.to_string()),
+    ) {
+        tb_core::output::print_error(&e.to_string());
     }
+
+    // `--no-enter` stops here — nothing was transmitted to submit, so there
+    // is nothing yet to verify (spec: `send --no-enter` composition).
+    let submit_status = if no_enter {
+        None
+    } else {
+        match submit_pane(
+            &pane_id,
+            &view_name,
+            std::time::Duration::from_secs(SETTLE_TIMEOUT_SECS),
+        ) {
+            Ok(outcome) => Some(outcome.status.as_str().to_string()),
+            Err(e) => tb_core::output::print_error(&e.to_string()),
+        }
+    };
 
     emit(
         &SendResponse {
@@ -105,6 +155,7 @@ pub fn run(
             view: view_name,
             delta: delta_label.to_string(),
             output,
+            submit_status,
             peer,
         },
         ctx,

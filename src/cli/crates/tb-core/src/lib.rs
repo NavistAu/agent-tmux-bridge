@@ -13,6 +13,7 @@ pub mod report;
 pub mod sentinel;
 pub mod session;
 pub mod stability;
+pub mod submit;
 pub mod tmux;
 pub mod vault;
 pub mod view;
