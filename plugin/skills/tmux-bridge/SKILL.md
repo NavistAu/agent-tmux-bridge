@@ -30,7 +30,7 @@ Field names below are the **level-0** (default) shape — see **Verbosity and ou
 | Command | What it does / when to reach for it |
 |---|---|
 | `tb list` | CSV of panes: `name`, `stable_id`, `kind`, `cwd`. Use first, to discover panes. |
-| `tb status <name>` | Pane state: `kind` (`agent`/`shell`/`ssh`/`repl`/`tui`/`unknown`), `host`, `cwd`, `ssh_target`, `vault_running`, and `peer`/`peer_status` when `kind` is `agent`. **Run before first interaction** so you know what you're driving. |
+| `tb status <name>` | Pane state: `kind` (`agent`/`shell`/`ssh`/`repl`/`tui`/`unknown`), `host`, `cwd`, `ssh_target`, `vault_running`, and — when `kind` is `agent` — `peer`/`peer_status` plus (when the registry reports them) `peer_waiting_for`/`peer_in_state_secs`, a heartbeat for polling a peer instead of waiting on a reply that may never come. **Run before first interaction** so you know what you're driving. |
 | `tb mark <name> --pane <id>` | Register a pane with a codeword. The user chooses which pane. |
 | `tb unmark [name]` / `tb clear` / `tb prune` | Unregister one / all / dead panes. |
 | `tb run <name> "<cmd>"` | Execute a shell command; blocks; returns `exit_code` + `diff` (the output). For shell panes — on a `repl`/`tui`/`unknown` pane `exit_code` is `null` and you just get the diff. |
@@ -100,6 +100,15 @@ Reports older than 1 hour are swept automatically.
 ## Agent panes
 
 `tb status`/`tb list` classify a pane `agent`, above every other kind, when it resolves to a live Claude Code session in the session registry — `peer` is the name to `SendMessage`. `send`/`read`/`run`/`start`/`watch` refuse on it (core rule 2); `signal`/`status`/`list`/`mark`/`unmark`/`clear`/`prune` never check for a peer at all. `watch` is guarded for the same reason as the others — watching a screen is exactly what an agent pane should route through `SendMessage` for instead.
+
+**Workflow: discover, message, poll — don't wait on silence.**
+
+1. `tb status <name>` — if `kind` is `agent`, that's your signal to reach the pane with `SendMessage`, not `tb send`/`read`/`run`/`start`/`watch`.
+2. `SendMessage`, addressed to `peer` (the session name from step 1).
+3. **Do not treat silence as progress.** A blocked agent cannot tell you it is blocked — it just never replies, which looks identical to "still working." Poll `tb status` again and read `peer_status`, `peer_waiting_for`, and `peer_in_state_secs` (all level 0, next to `peer_status`) instead of waiting on a reply that may never come.
+4. `peer_waiting_for` present, or a large `peer_in_state_secs`, means the peer is wedged, not busy — say so and get a human, rather than continuing to poll. Real case: a session sat at `waitingFor: "permission prompt"` for `peer_in_state_secs: 150656` (almost 42 hours) with nobody aware, because nothing about a silent pane distinguishes "about to reply" from "stuck since yesterday."
+5. Need to know what the peer actually did, off-screen? `peer_transcript` (level 1, `-v`) is the path to its full JSONL transcript — `Read`/`Grep` it directly, no polling required.
+6. If the worker runs unattended in `bypassPermissions` mode, set `crossSessionInbound: accept` in its settings first (see below) — otherwise your `SendMessage` sits behind an approval dialog nobody answers.
 
 **`--force`'s second meaning.** The global `--force` flag already means "operate on an unregistered pane"; on `send`/`read`/`run`/`start`/`watch` it additionally bypasses the agent-pane refusal, driving the pane's screen directly instead of messaging it:
 
