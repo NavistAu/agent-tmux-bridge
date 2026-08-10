@@ -58,14 +58,21 @@
     }
   },
   "with_report": {
-    "_doc": "--report on any command. The INLINE summary still honors the caller's --format/level exactly like the same command without --report — it is the same shape plus one added `report` scalar carrying the spill path. --report combined with --format csv is rejected outright (CSV has no field to carry the path). tb start in text format is exempt from even the `report` line: still just the bare handle, because any second line would corrupt HANDLE=$(tb start ...). `view`, `delta`, `matched` (tranche B, on read/send/watch), and `submit_status`/submit's own `status` (tranche F) are decision scalars, not bulky content — they stay in the INLINE summary at every verbosity level, same as `status`/`exit_code`; they are not added to BULKY_KEYS and do not move to the report file. Only `output` (the delta/screen body) spills.",
+    "_doc": "--report on any command. The INLINE summary still honors the caller's --format/level exactly like the same command without --report — it is the same shape plus two added scalars: `report` (the spill path) and `tokens_est` (tranche G, an approximate token count for the spilled text). --report combined with --format csv is rejected outright (CSV has no field to carry the path). tb start in text format is exempt from even the `report` line: still just the bare handle, because any second line would corrupt HANDLE=$(tb start ...). `view`, `delta`, `matched` (tranche B, on read/send/watch), and `submit_status`/submit's own `status` (tranche F) are decision scalars, not bulky content — they stay in the INLINE summary at every verbosity level, same as `status`/`exit_code`; they are not added to BULKY_KEYS and do not move to the report file. Only `output` (the delta/screen body) spills.",
+    "tokens_est": {
+      "_doc": "Tranche G. An ESTIMATE, not an exact count — named tokens_est (not tokens) so it can't be mistaken for one. Claude's tokenizer is not public, so this is a documented approximation of the spilled JSON's size, not a claim of accuracy.",
+      "method": "Each line of the spilled JSON text is classified as chrome-ish (box-drawing/block/geometric glyphs and whitespace make up >=50% of its characters, or it's blank) or prose-ish (everything else), then each bucket's byte total is divided by its own measured bytes/token ratio and the two are summed. A single flat divisor was measurably wrong on chrome-heavy screens, which is why this splits rather than using one constant.",
+      "measured_ratios": "Measured against Anthropic's count_tokens endpoint on real captured terminal content: full captured screen 10,809 bytes / 2,234 tokens (4.84 bytes/token); prose lines only 9,442 bytes / 2,104 tokens (4.49 bytes/token); box-drawing chrome only 1,346 bytes / 135 tokens (9.97 bytes/token). The estimator uses 4.49 for prose-ish lines and 9.97 for chrome-ish lines.",
+      "accuracy": "Validated against count_tokens on five real captured screens the ratios were NOT fitted to: -1.1%, +0.4%, -8.2%, -13.6%. It carries a mild negative bias, largest on chrome-heavy screens, so treat it as a floor rather than a midpoint. Two things it deliberately does not model: the fixed per-message API overhead (roughly 10-25 tokens), which makes the relative error large on very small payloads even though the absolute error stays tiny -- an 83-byte payload estimated 17 against an actual 42 -- and any tokenizer differences between models.",
+      "implementation": "tb-core::tokens::estimate_tokens"
+    },
     "inline_summary_example": {
       "_format": "text (tb run's default format)",
-      "text": "exit_code=0\nreport=/tmp/tb-reports/tb-<nonce>.json\n"
+      "text": "exit_code=0\nreport=/tmp/tb-reports/tb-<nonce>.json\ntokens_est=612\n"
     },
     "inline_summary_example_json": {
       "_format": "--format json",
-      "json": { "exit_code": 0, "report": "/tmp/tb-reports/tb-<nonce>.json" }
+      "json": { "exit_code": 0, "report": "/tmp/tb-reports/tb-<nonce>.json", "tokens_est": 612 }
     },
     "report_file": {
       "_doc": "Always JSON, always pretty-printed, always the FULL response via serde (every field the struct has), regardless of the verbosity level the inline call used. This is what to Read/Grep for the bulky fields (diff, before, after, output, panes, matches) and for PaneInfo detail (title, host, cmd, ns, locked, id, kind) that inline output only shows at -vvv. Files are swept after 1 hour.",

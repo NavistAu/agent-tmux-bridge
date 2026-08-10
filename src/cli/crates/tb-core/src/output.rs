@@ -1341,7 +1341,10 @@ const BULKY_KEYS: &[&str] = &["before", "after", "diff", "output", "panes", "mat
 
 /// Wraps a `Render` response to build the `--report` inline summary: drops
 /// `BULKY_KEYS` scalars, blanks the payload when its `payload_key()` is
-/// itself bulky, and appends a `report` scalar carrying the spill path.
+/// itself bulky, and appends `report` (the spill path) and `tokens_est` (an
+/// approximate token count for the spilled text — see `crate::tokens`;
+/// named `tokens_est`, not `tokens`, because it's an estimate, not an exact
+/// count).
 ///
 /// This is the one place bulky-filtering and report-path injection happen.
 /// Doing it as a `Render` adapter — rather than teaching each response's
@@ -1351,6 +1354,7 @@ const BULKY_KEYS: &[&str] = &["before", "after", "diff", "output", "panes", "mat
 struct ReportSummary<'a, T: Render> {
     inner: &'a T,
     report_path: String,
+    tokens_est: u64,
 }
 
 impl<'a, T: Render> Render for ReportSummary<'a, T> {
@@ -1362,6 +1366,7 @@ impl<'a, T: Render> Render for ReportSummary<'a, T> {
             .filter(|(k, _)| !BULKY_KEYS.contains(k))
             .collect();
         scalars.push(("report", Scalar::Str(self.report_path.clone())));
+        scalars.push(("tokens_est", Scalar::Int(self.tokens_est as i64)));
         scalars
     }
 
@@ -1441,8 +1446,9 @@ fn write_rendered<W: Write>(
 /// **full** response (via `Serialize`, not `Render`: `Render` at any level
 /// is a hand-maintained subset, `Serialize` is structurally complete) is
 /// spilled to `$TMPDIR/tb-reports/` first, then the inline summary
-/// (`ctx.format` at `ctx.level`, bulky fields dropped, `report` path added)
-/// is written.
+/// (`ctx.format` at `ctx.level`, bulky fields dropped, `report` path and
+/// `tokens_est` — an approximate token count for the spilled text, see
+/// `crate::tokens` — added) is written.
 ///
 /// If the spill fails, we do not drop the bulky fields and hand back a path
 /// to a nonexistent file (Codex BLOCKER 5) — we fall back to the full JSON
@@ -1478,9 +1484,14 @@ where
     let full = serde_json::to_value(response).unwrap();
     match crate::report::write_report(&full) {
         Some(path) => {
+            // Same text that landed in the spilled file (write_report
+            // pretty-prints the same `full` value) — the estimate should
+            // describe what the caller would actually read there.
+            let spilled_text = serde_json::to_string_pretty(&full).unwrap();
             let summary = ReportSummary {
                 inner: response,
                 report_path: path,
+                tokens_est: crate::tokens::estimate_tokens(&spilled_text),
             };
             write_rendered(&summary, ctx.format, ctx.level, out)?;
         }
@@ -1645,6 +1656,10 @@ mod tests {
         assert!(
             inline.get("diff").is_none(),
             "bulky scalar (`diff`, in BULKY_KEYS) must be dropped from the inline summary"
+        );
+        assert!(
+            inline["tokens_est"].as_u64().is_some_and(|n| n > 0),
+            "tokens_est should be a positive estimate alongside report: {inline}"
         );
 
         let _ = std::fs::remove_file(report_path);
