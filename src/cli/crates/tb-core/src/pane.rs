@@ -2,6 +2,7 @@ use crate::error::{Result, TcbError};
 use crate::output::PaneInfo;
 use crate::pane_id::PaneId;
 use crate::pane_kind;
+use crate::session;
 use crate::tmux;
 use std::sync::OnceLock;
 
@@ -143,7 +144,14 @@ pub fn list_panes() -> Result<Vec<PaneInfo>> {
         let ns = tmux::get_pane_option(&stable_id, TCB_NS_OPTION).unwrap_or(None);
 
         let host = resolve_host(&raw.cmd, &raw.title);
+        // `session::resolve_peer`'s directory scan is cached for the
+        // process (see `session.rs`), so upgrading every listed pane here
+        // costs at most one registry read for the whole `tb list`, not one
+        // per pane — the same cost story as the `list-panes` format string
+        // itself already gives `classify`'s inputs "at no extra subprocess
+        // cost" (see the comment on `list_panes` above).
         let kind = pane_kind::classify(&raw.cmd, raw.alternate_on, raw.pane_in_mode);
+        let kind = pane_kind::agent_kind_from(kind, session::resolve_peer(&stable_id).as_ref());
 
         panes.push(PaneInfo {
             name,

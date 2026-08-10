@@ -10,6 +10,7 @@ pub mod probe;
 pub mod render;
 pub mod report;
 pub mod sentinel;
+pub mod session;
 pub mod tmux;
 pub mod vault;
 

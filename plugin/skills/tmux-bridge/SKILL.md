@@ -30,7 +30,7 @@ Field names below are the **level-0** (default) shape — see **Verbosity and ou
 | Command | What it does / when to reach for it |
 |---|---|
 | `tb list` | CSV of panes: `name`, `stable_id`, `kind`, `cwd`. Use first, to discover panes. |
-| `tb status <name>` | Pane state: `kind` (`shell`/`ssh`/`repl`/`tui`/`unknown`), `host`, `cwd`, `ssh_target`, `vault_running`. **Run before first interaction** so you know what you're driving. |
+| `tb status <name>` | Pane state: `kind` (`agent`/`shell`/`ssh`/`repl`/`tui`/`unknown`), `host`, `cwd`, `ssh_target`, `vault_running`, and `peer`/`peer_status` when `kind` is `agent`. **Run before first interaction** so you know what you're driving. |
 | `tb mark <name> --pane <id>` | Register a pane with a codeword. The user chooses which pane. |
 | `tb unmark [name]` / `tb clear` / `tb prune` | Unregister one / all / dead panes. |
 | `tb run <name> "<cmd>"` | Execute a shell command; blocks; returns `exit_code` + `diff` (the output). For shell panes — on a `repl`/`tui`/`unknown` pane `exit_code` is `null` and you just get the diff. |
@@ -76,14 +76,31 @@ Reports older than 1 hour are swept automatically.
 ## Core rules
 
 1. **`tb status` before first interaction** with any pane — know the host, cwd, and `kind`.
-2. **Pick the command for the pane kind.** `shell`/`ssh` → `tb run`. `repl`/`tui` → `tb send`/`tb read`. `tb status` tells you the kind.
-3. **Never inject your own markers.** Do not append `; echo $?`, `echo __DONE__`, or similar — `tb run` returns `exit_code` directly.
-4. **Never `sleep` to wait.** `tb run` blocks until done; `tb start`/`tb await` handle long commands. (A hook blocks `sleep` between tb calls.)
-5. **Never drive raw `tmux`** (`tmux send-keys`, `tmux list-panes`). Raw pane titles are unreliable; use `tb`. (A hook blocks raw `tmux`.)
-6. **Prefer `--report` over piping/redirecting tb.** Don't reach for `tb … | grep/jq` or `tb … > file`: a wrong filter loses the output and forces re-running the command **in a live pane** (side effects!). Use `--report`, then Read/Grep the report file. (Capturing an async handle — `HANDLE=$(tb start … "<cmd>")` — is fine; it's piping a command's *output* that's the trap.)
-7. **Never send `exit`/`logout`/`C-d`** unless the user explicitly asks.
-8. **Use the vault for secrets** — never type a password as literal text.
-9. **Use a subagent for multi-step tmux workflows** — it owns the interaction and returns a summary, keeping the main context clean.
+2. **A pane with a `peer` is addressed with `SendMessage`, not `send`/`read`/`run`/`start`.** `tb status`/`tb list` report `kind: agent` and a `peer` name for a pane running another Claude Code session — reach it over cross-session messaging, not by driving or scraping its screen. Those four commands refuse on such a pane and name the peer in the error. See **Agent panes** below for `--force`, setup, and this detection's limits.
+3. **Pick the command for the pane kind.** `agent` → `SendMessage`, never `tb`. `shell`/`ssh` → `tb run`. `repl`/`tui` → `tb send`/`tb read`. `tb status` tells you the kind.
+4. **Never inject your own markers.** Do not append `; echo $?`, `echo __DONE__`, or similar — `tb run` returns `exit_code` directly.
+5. **Never `sleep` to wait.** `tb run` blocks until done; `tb start`/`tb await` handle long commands. (A hook blocks `sleep` between tb calls.)
+6. **Never drive raw `tmux`** (`tmux send-keys`, `tmux list-panes`). Raw pane titles are unreliable; use `tb`. (A hook blocks raw `tmux`.)
+7. **Prefer `--report` over piping/redirecting tb.** Don't reach for `tb … | grep/jq` or `tb … > file`: a wrong filter loses the output and forces re-running the command **in a live pane** (side effects!). Use `--report`, then Read/Grep the report file. (Capturing an async handle — `HANDLE=$(tb start … "<cmd>")` — is fine; it's piping a command's *output* that's the trap.)
+8. **Never send `exit`/`logout`/`C-d`** unless the user explicitly asks.
+9. **Use the vault for secrets** — never type a password as literal text.
+10. **Use a subagent for multi-step tmux workflows** — it owns the interaction and returns a summary, keeping the main context clean.
+
+## Agent panes
+
+`tb status`/`tb list` classify a pane `agent`, above every other kind, when it resolves to a live Claude Code session in the session registry — `peer` is the name to `SendMessage`. `send`/`read`/`run`/`start` refuse on it (core rule 2); `signal`/`status`/`list`/`mark`/`unmark`/`clear`/`prune` never check for a peer at all.
+
+**`--force`'s second meaning.** The global `--force` flag already means "operate on an unregistered pane"; on `send`/`read`/`run`/`start` it additionally bypasses the agent-pane refusal, driving the pane's screen directly instead of messaging it:
+
+- It gates only `send`/`read`/`run`/`start`. `tb signal` is **never** gated, forced or not — sending `C-c`/`Escape` to a stuck agent is legitimate and has no messaging equivalent.
+- A forced `tb start` in **text** format still prints only the bare handle — it does NOT show `peer`, even though the send it performs succeeded on an agent pane. That asymmetry is deliberate: `HANDLE=$(tb start …)` breaks on any second line. Pass `--format json` if you need `peer` on a forced `start`.
+- Legitimate reasons to force: driving the target session's own TUI menus, or answering a dialog `SendMessage` can't reach.
+
+**Setup: `crossSessionInbound`.** A receiving session running in `bypassPermissions` mode holds inbound messages for the user's approval by default — and worker panes commonly run in bypass. If `SendMessage` to a worker pane seems to go nowhere, the worker's own settings need `crossSessionInbound: accept` for unattended driver-to-worker messaging to land.
+
+**This detection is not exhaustive.** A `kind` other than `agent` does NOT mean the pane isn't a Claude session — only that it isn't *currently resolvable*. A session mid-turn, or running a Claude Code version predating cross-session messaging, has no session-registry entry, so it won't be detected or guarded. Don't treat an absent `peer` as proof a pane is safe to screen-scrape.
+
+**The guard can only ever fire on a marked pane.** An unmarked pane addressed by raw `%N` is rejected by the registration gate ("not registered — use `tb mark` first") before the agent guard is ever reached, and clearing that gate requires `--force` — which also bypasses the guard, per its second meaning above. So a caller reaching for a raw `%N` has already stepped around the guard; only the documented mark-then-use workflow gets its protection.
 
 ## Waiting for commands
 

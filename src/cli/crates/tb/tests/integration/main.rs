@@ -1,4 +1,5 @@
 mod docker;
+mod test_agent_pane;
 mod test_list;
 mod test_mark;
 mod test_read;

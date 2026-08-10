@@ -16,7 +16,20 @@
 
 ---
 
-## Task 0 is a gate
+## Task 0's outcome superseded Task 1 — read this before starting
+
+The gate passed, but it found something better than the method it was asked to verify. **The registry entry carries a `tmux` field holding the pane's stable id** — e.g. `"tmux": "main:@23.%175"`. Verified against two live sessions.
+
+That makes the whole process-walk approach unnecessary. Mapping a pane to a session is now: scan `<config_dir>/sessions/*.json`, find the entry whose `tmux` field contains the target `%N`. No `ps`, no descendant traversal, no pid→ppid map, no cycle handling, and no PID-reuse hazard — the id in the file is the stable `%N` itself.
+
+**Task 1 (`proc.rs`) is therefore deleted.** Its work folds into Task 2's `session.rs`. Task 3's self-reference check also simplifies: compare the target pane against `$TMUX_PANE` rather than resolving tb's own ancestry.
+
+The gate also established two limits worth carrying forward:
+
+- **The registry only lists live sessions on versions new enough to support messaging.** At probe time roughly a dozen running `claude` processes had no entry. That is correct behaviour, not a gap — a pane whose session cannot receive `SendMessage` must not be guarded, because there is nothing to route the caller to.
+- **The schema drifted** from what the design recorded, gaining `tmux`, `messagingSocketPath`, and `waitingFor`. This is why the spec insists the registry is an undocumented implementation detail and every read must degrade to "no peer" rather than erroring.
+
+## Task 0 was a gate
 
 The whole tranche rests on one unproven assumption: that a tmux pane can be mapped to its Claude session by walking process descendants. That was **not** verified during design. Task 0 proves it before any other work.
 
@@ -28,8 +41,7 @@ The whole tranche rests on one unproven assumption: that a tmux pane can be mapp
 
 | File | Responsibility |
 |---|---|
-| `src/cli/crates/tb-core/src/proc.rs` | New. Builds the pid→ppid map once per process; walks descendants. |
-| `src/cli/crates/tb-core/src/session.rs` | New. Locates the config dir, reads and parses a session registry entry, degrades silently. |
+| `src/cli/crates/tb-core/src/session.rs` | New. Locates the config dir, scans registry entries, matches a pane by its `tmux` field, degrades silently. |
 | `src/cli/crates/tb-core/src/pane_kind.rs` | `PaneKind::Agent` variant and its precedence. |
 | `src/cli/crates/tb-core/src/output.rs` | `peer` / `peer_status` / `session_id` / `peer_cwd` fields. |
 | `src/cli/crates/tb-core/src/error.rs` | New `AgentPaneGuarded` error variant. |

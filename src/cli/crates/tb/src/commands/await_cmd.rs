@@ -45,5 +45,8 @@ pub fn run(handle_id: &str, timeout: u64, ctx: &OutputCtx) {
         exit_code: ec,
         redacted: redacted_count,
         elapsed: handle.elapsed.unwrap_or_default(),
+        // `tb await` is not in the guarded set (spec §4 — only send/read/
+        // run/start drive or scrape a pane); it reports no peer.
+        peer: None,
     }, ctx);
 }

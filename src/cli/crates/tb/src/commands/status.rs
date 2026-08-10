@@ -30,11 +30,17 @@ pub fn run(target: &str, force: bool, ctx: &OutputCtx) {
         None
     };
 
+    // status is not guarded (spec §4 — it's how a caller discovers the
+    // peer in the first place), so it reports peer unconditionally rather
+    // than going through session::guard_agent_pane.
+    let peer = tb_core::session::resolve_peer(&pane_id);
+
     emit(&StatusResponse {
         pane: info,
         kind: kind_str,
         ssh_target,
         vault_running,
         secrets_available,
+        peer,
     }, ctx);
 }
