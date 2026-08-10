@@ -51,8 +51,15 @@ fn test_run_report_spills_diff_keeps_exit_code() {
 /// chosen format (text by default — read is not a tabular command), and the
 /// spilled JSON file contains the full response, including the screen that
 /// `Render` drops from `read`'s level-0 payload.
+///
+/// Tranche B added `view`/`delta` as level-0 scalars on `ReadResponse`
+/// (spec §4a), and they are decision scalars that must stay inline under
+/// `--report` — so this is no longer a *bare* single-line response the way
+/// it was before that tranche (when `read` had no level-0 scalars at all).
+/// What must still hold: `output` (bulky) is gone from the inline text, and
+/// a `report=<path>` line is present alongside `view=`/`delta=`.
 #[test]
-fn test_read_report_text_is_bare_path_and_spill_has_full_screen() {
+fn test_read_report_text_is_view_delta_and_report_path() {
     let results = docker_test(&[
         TestStep::Tcb(&["mark", "test-report-read", "--pane", "$PANE1"]),
         TestStep::Tcb(&["send", "test-report-read", "echo REPORT_SCREEN_MARKER"]),
@@ -69,14 +76,22 @@ fn test_read_report_text_is_bare_path_and_spill_has_full_screen() {
 
     let text = results[2].stdout.trim();
     assert!(
-        text.starts_with("report="),
-        "read --report in text format should be a bare `report=<path>` line, got: {text}"
+        text.contains("view="),
+        "view is a decision scalar and must stay inline under --report: {text}"
     );
     assert!(
-        !text.contains('\n'),
-        "no second line — no body under --report"
+        text.contains("delta="),
+        "delta is a decision scalar and must stay inline under --report: {text}"
     );
-    let path = text.strip_prefix("report=").unwrap();
+    assert!(
+        !text.contains("output="),
+        "output is bulky and must not appear inline under --report: {text}"
+    );
+    let report_line = text
+        .lines()
+        .find(|l| l.starts_with("report="))
+        .expect("a report=<path> line must be present");
+    let path = report_line.strip_prefix("report=").unwrap();
     assert!(
         path.ends_with(".json"),
         "report path should be a json file: {path}"

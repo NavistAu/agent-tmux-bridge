@@ -108,6 +108,14 @@ enum Commands {
         /// Number of scrollback lines to capture
         #[arg(long, short = 'n', default_value = "50")]
         lines: u32,
+
+        /// Named view to delta against; minted and returned if omitted
+        #[arg(long = "as")]
+        as_name: Option<String>,
+
+        /// Return the whole screen and reset the named view
+        #[arg(long)]
+        full: bool,
     },
 
     /// Search pane content for a pattern
@@ -133,6 +141,14 @@ enum Commands {
         /// Don't send Enter after text
         #[arg(long)]
         no_enter: bool,
+
+        /// Named view to delta against; minted and returned if omitted
+        #[arg(long = "as")]
+        as_name: Option<String>,
+
+        /// Return the whole screen and reset the named view
+        #[arg(long)]
+        full: bool,
     },
 
     /// Send a signal key (C-c, C-d, Escape, etc.)
@@ -297,10 +313,10 @@ fn main() {
             let ctx = output_ctx(cli.format, cli.plain, cli.v, cli.verbose, cli.report, true);
             commands::list::run(all, &ctx, cli.ns.as_deref(), cli.all_ns)
         }
-        Commands::Read { target, lines } => {
+        Commands::Read { target, lines, as_name, full } => {
             let target = resolve_target_or_current(target.as_deref());
             let ctx = output_ctx(cli.format, cli.plain, cli.v, cli.verbose, cli.report, false);
-            commands::read::run(&target, lines, cli.force, &ctx)
+            commands::read::run(&target, lines, as_name.as_deref(), full, cli.force, &ctx)
         }
         Commands::Find { pattern } => {
             let ctx = output_ctx(cli.format, cli.plain, cli.v, cli.verbose, cli.report, true);
@@ -315,9 +331,11 @@ fn main() {
             target,
             text,
             no_enter,
+            as_name,
+            full,
         } => {
             let ctx = output_ctx(cli.format, cli.plain, cli.v, cli.verbose, cli.report, false);
-            commands::send::run(&target, &text, no_enter, cli.force, &ctx)
+            commands::send::run(&target, &text, no_enter, as_name.as_deref(), full, cli.force, &ctx)
         }
         Commands::Signal { target, key } => {
             let ctx = output_ctx(cli.format, cli.plain, cli.v, cli.verbose, cli.report, false);

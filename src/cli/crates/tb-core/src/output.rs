@@ -294,29 +294,48 @@ impl Render for ListResponse {
 #[derive(Debug, Serialize)]
 pub struct ReadResponse {
     pub pane: PaneInfo,
+    /// The delta content: the whole screen when there was no baseline (a
+    /// fresh view or `--full`), otherwise whatever `delta` names.
     pub output: String,
     pub lines: usize,
+    /// The view slot this call read from/advanced — caller-supplied via
+    /// `--as`, or minted when omitted (tranche B, spec §2). Threading this
+    /// value into the next call is what gets a delta instead of a full
+    /// screen next time.
+    pub view: String,
+    /// Which representation `output` is: `"none"`, `"append"`, or `"diff"`
+    /// (spec §3/§4a).
+    pub delta: String,
     /// `Some` only when `--force` bypassed the agent-pane guard (spec §3,
     /// §4 — see `SendResponse.peer`).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub peer: Option<Session>,
 }
 
-/// Level 0: the captured content only (spec §2) — no `pane`, no `lines`.
-/// `lines` is never wired into `Render` (it stays on the struct for
-/// `--report` spill only): it is `output.lines().count()`, trivially
+/// Level 0: `view`, `delta`, and the `output` body (spec §4a) — no `pane`,
+/// no `lines`. `lines` is never wired into `Render` (it stays on the struct
+/// for `--report` spill only): it is `output.lines().count()`, trivially
 /// derivable by any caller that already has `output`, so echoing it back is
-/// pure token cost with no information the caller lacks. Level 3 adds the
-/// same six generic `PaneInfo` columns (`title`, `host`, `cmd`, `ns`,
-/// `locked`, `id`) `list`/`find` add at level 3, per the "PaneInfo rides on
-/// a response" rule (spec §2/§4). `name`/`stable_id` are not added even at
-/// level 3 — unlike `list`/`find`, which enumerate panes and must name each
-/// row, `read` targets the single pane the caller already named in the
-/// command, so echoing its identity back is redundant, the same reason
-/// `run`'s `command` echo is dropped.
+/// pure token cost with no information the caller lacks. A first call
+/// against a view with no stored baseline (a fresh `--as` name, or
+/// `--full`) naturally yields the whole screen here: `delta::compute`
+/// treats a missing/bypassed baseline as an empty string, and an empty `old`
+/// always produces `Delta::Append(new)` — the entire capture, labelled
+/// `append` — so `read`'s "first call returns the full screen" behaviour
+/// falls out of the general delta rule rather than needing a special case.
+/// Level 3 adds the same six generic `PaneInfo` columns (`title`, `host`,
+/// `cmd`, `ns`, `locked`, `id`) `list`/`find` add at level 3, per the
+/// "PaneInfo rides on a response" rule (spec §2/§4). `name`/`stable_id` are
+/// not added even at level 3 — unlike `list`/`find`, which enumerate panes
+/// and must name each row, `read` targets the single pane the caller
+/// already named in the command, so echoing its identity back is
+/// redundant, the same reason `run`'s `command` echo is dropped.
 impl Render for ReadResponse {
     fn scalars(&self, level: u8) -> Vec<(&'static str, Scalar)> {
-        let mut scalars = vec![];
+        let mut scalars = vec![
+            ("view", Scalar::Str(self.view.clone())),
+            ("delta", Scalar::Str(self.delta.clone())),
+        ];
         extend_peer(&mut scalars, &self.peer, level);
         if level >= 3 {
             extend_pane_metadata(&mut scalars, &self.pane);
@@ -460,8 +479,24 @@ pub struct SendResponse {
     pub pane: PaneInfo,
     /// Pane content captured immediately before the text was sent, so the
     /// caller can detect an unexpected pane state (e.g. a dialog) without a
-    /// separate `tb read`. ANSI-stripped, visible-screen snapshot.
+    /// separate `tb read`. ANSI-stripped, visible-screen snapshot. Surfaced
+    /// at level >= 1 (`-v`) only — see `extra_bodies` below; this is
+    /// unrelated to `output`/`delta`, which carry the new view-relative
+    /// delta at level 0 (spec §4a).
     pub before: String,
+    /// The view slot this call advanced (spec §2). Minted when `--as` is
+    /// omitted.
+    pub view: String,
+    /// `"none"`, `"append"`, or `"diff"` (spec §3/§4a). `"none"` with an
+    /// empty `output` on a fresh view — see `payload` below — is the
+    /// deliberate asymmetry with `read`.
+    pub delta: String,
+    /// The delta content computed from the pre-send capture against `view`.
+    /// Empty when `delta == "none"`, including on a brand-new view: `send`
+    /// establishes a baseline but does not dump a screen on every first
+    /// call, unlike `read` (spec §2). A caller that wants the pre-send
+    /// screen regardless passes `-v` for `before`.
+    pub output: String,
     /// `Some` only when `--force` bypassed the agent-pane guard (spec §3, §4
     /// — `send` refuses outright otherwise, so this response is never even
     /// built for an unforced agent pane).
@@ -469,20 +504,24 @@ pub struct SendResponse {
     pub peer: Option<Session>,
 }
 
-/// Level 0: `status` only (spec §2) — no pre-send screen. The screen moves
-/// to level 1, where it *is* this command's "current pane screen" on the
-/// verbosity ladder (spec §1's level-1 rung), not a level-2 `before`/`after`
-/// pair: `send` never captures an `after` (it doesn't wait on the command it
-/// just typed), so there is nothing for `after` to pair with. `payload`
-/// therefore returns `Payload::None` at level 0 and `Payload::Body` from
-/// level 1 up — `Payload` is a per-level return by design for exactly this
-/// case (a command can legitimately have no payload at one level and a body
-/// at the next). Level 3 adds the same six generic `PaneInfo` columns
-/// `read`/`run` add there; `name`/`stable_id` are omitted for the same
-/// "caller already named this pane" reason as `read`.
+/// Level 0: `status`, `view`, `delta`, and the `output` delta body (spec
+/// §4a) — no pre-send screen. `output` occupies this response's one
+/// `Payload` slot at every level (unlike before this tranche, when the slot
+/// held `before` and only appeared from level 1). `before` moves to
+/// `extra_bodies`, unchanged in when it appears (level >= 1, `-v`) but no
+/// longer riding `payload` — a response has exactly one `Payload` slot (see
+/// `Payload`'s doc comment), and that slot is `output` now, the same
+/// `extra_bodies`-for-a-second-body pattern `RunResponse` uses for
+/// `before`/`after` alongside `diff`. Level 3 adds the same six generic
+/// `PaneInfo` columns `read`/`run` add there; `name`/`stable_id` are
+/// omitted for the same "caller already named this pane" reason as `read`.
 impl Render for SendResponse {
     fn scalars(&self, level: u8) -> Vec<(&'static str, Scalar)> {
-        let mut scalars = vec![("status", Scalar::Str(self.status.clone()))];
+        let mut scalars = vec![
+            ("status", Scalar::Str(self.status.clone())),
+            ("view", Scalar::Str(self.view.clone())),
+            ("delta", Scalar::Str(self.delta.clone())),
+        ];
         extend_peer(&mut scalars, &self.peer, level);
         if level >= 3 {
             extend_pane_metadata(&mut scalars, &self.pane);
@@ -490,16 +529,16 @@ impl Render for SendResponse {
         scalars
     }
 
-    fn payload(&self, level: u8) -> Payload<'_> {
-        if level >= 1 {
-            Payload::Body(&self.before)
-        } else {
-            Payload::None
-        }
+    fn payload(&self, _level: u8) -> Payload<'_> {
+        Payload::Body(&self.output)
     }
 
-    fn payload_key(&self) -> &'static str {
-        "before"
+    fn extra_bodies(&self, level: u8) -> Vec<(&'static str, &str)> {
+        if level >= 1 {
+            vec![("before", self.before.as_str())]
+        } else {
+            Vec::new()
+        }
     }
 }
 
@@ -1635,16 +1674,20 @@ mod tests {
     }
 
     #[test]
-    fn read_level0_is_content_only() {
+    fn read_level0_has_view_delta_and_content() {
         let resp = ReadResponse {
             pane: sample_pane("1"),
             output: "line one\nline two".to_string(),
             lines: 2,
+            view: "myview".to_string(),
+            delta: "append".to_string(),
             peer: None,
         };
         let json = crate::render::json_out::json_out(&resp, 0);
         let value: serde_json::Value = serde_json::from_str(&json).unwrap();
         assert_eq!(value["output"], "line one\nline two");
+        assert_eq!(value["view"], "myview");
+        assert_eq!(value["delta"], "append");
         assert!(
             value.get("pane").is_none(),
             "level 0 must not carry pane: {value}"
@@ -1661,6 +1704,8 @@ mod tests {
             pane: sample_pane("1"),
             output: "content".to_string(),
             lines: 1,
+            view: "myview".to_string(),
+            delta: "diff".to_string(),
             peer: None,
         };
         let json = crate::render::json_out::json_out(&resp, 3);
@@ -1674,16 +1719,22 @@ mod tests {
     }
 
     #[test]
-    fn send_level0_omits_pre_send_screen() {
+    fn send_level0_omits_pre_send_screen_but_has_view_and_delta() {
         let resp = SendResponse {
             status: "sent".to_string(),
             pane: sample_pane("1"),
             before: "pre-send screen contents".to_string(),
+            view: "myview".to_string(),
+            delta: "none".to_string(),
+            output: String::new(),
             peer: None,
         };
         let json = crate::render::json_out::json_out(&resp, 0);
         let value: serde_json::Value = serde_json::from_str(&json).unwrap();
         assert_eq!(value["status"], "sent");
+        assert_eq!(value["view"], "myview");
+        assert_eq!(value["delta"], "none");
+        assert_eq!(value["output"], "");
         assert!(
             value.get("before").is_none(),
             "level 0 must not carry the pre-send screen: {value}"
@@ -1696,6 +1747,9 @@ mod tests {
             status: "sent".to_string(),
             pane: sample_pane("1"),
             before: "pre-send screen contents".to_string(),
+            view: "myview".to_string(),
+            delta: "none".to_string(),
+            output: String::new(),
             peer: None,
         };
         let json = crate::render::json_out::json_out(&resp, 1);
@@ -2703,6 +2757,9 @@ mod tests {
             status: "sent".to_string(),
             pane: sample_pane("1"),
             before: "screen".to_string(),
+            view: "myview".to_string(),
+            delta: "none".to_string(),
+            output: String::new(),
             peer: Some(sample_peer()),
         };
         let json = crate::render::json_out::json_out(&resp, 0);
@@ -2721,12 +2778,14 @@ mod tests {
 
     #[test]
     fn read_forced_response_includes_peer_even_at_level0() {
-        // ReadResponse otherwise has no level-0 scalars at all — peer must
-        // still surface there.
+        // ReadResponse's only other level-0 scalars are `view`/`delta` —
+        // peer must still surface alongside them.
         let resp = ReadResponse {
             pane: sample_pane("1"),
             output: "content".to_string(),
             lines: 1,
+            view: "myview".to_string(),
+            delta: "append".to_string(),
             peer: Some(sample_peer()),
         };
         let json = crate::render::json_out::json_out(&resp, 0);

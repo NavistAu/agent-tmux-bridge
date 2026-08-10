@@ -1,14 +1,25 @@
 use tb_core::capture::strip_ansi;
+use tb_core::delta;
 use tb_core::output::{emit, OutputCtx, SendResponse};
 use tb_core::pane;
 use tb_core::session::{self, GuardOutcome};
 use tb_core::tmux;
+use tb_core::view;
 
 /// Lines of visible-screen scrollback captured for the pre-send snapshot.
 /// Matches `tb read`'s default window — enough to see a dialog/prompt.
 const BEFORE_LINES: u32 = 50;
 
-pub fn run(target: &str, text: &str, no_enter: bool, force: bool, ctx: &OutputCtx) {
+#[allow(clippy::too_many_arguments)]
+pub fn run(
+    target: &str,
+    text: &str,
+    no_enter: bool,
+    as_name: Option<&str>,
+    full: bool,
+    force: bool,
+    ctx: &OutputCtx,
+) {
     let (pane_id, info) = match pane::resolve_target(target, force) {
         Ok(r) => r,
         Err(e) => tb_core::output::print_error(&e.to_string()),
@@ -28,14 +39,53 @@ pub fn run(target: &str, text: &str, no_enter: bool, force: bool, ctx: &OutputCt
         }
     };
 
+    // Validated before any view-store filesystem access (spec §1).
+    let view_name = match as_name {
+        Some(n) => {
+            if let Err(e) = view::validate_name(n) {
+                tb_core::output::print_error(&e.to_string());
+            }
+            n.to_string()
+        }
+        None => view::mint_name(),
+    };
+
     // Captured before the send so it reflects the pane the text lands in.
     // `SendResponse.before` is a plain `String` (not `Option`), so it is
     // always captured regardless of format/level — `Render` decides whether
-    // it is shown (`payload` only surfaces it at level >= 1).
+    // it is shown (`extra_bodies` only surfaces it at level >= 1).
     let before = match tmux::capture_pane(&pane_id, BEFORE_LINES) {
         Ok(c) => strip_ansi(&c),
         Err(e) => tb_core::output::print_error(&e.to_string()),
     };
+
+    let stored = view::load(&pane_id, &view_name);
+
+    // `send`'s deliberate asymmetry with `read` (spec §2): a fresh view
+    // (no stored baseline) establishes the baseline but reports
+    // `delta=none` with an empty body rather than dumping the pre-send
+    // screen — dumping it on every first send is exactly the cost this
+    // tranche removes. `--full` opts back into seeing it: it forces the
+    // baseline to "" for the delta computation below (same as `read`), so
+    // `delta::compute` reports the whole pre-send screen as content instead
+    // of suppressing it.
+    let (delta_label, output) = if stored.is_none() && !full {
+        ("none", String::new())
+    } else {
+        let baseline = if full {
+            String::new()
+        } else {
+            stored
+                .as_ref()
+                .map(|v| v.screen.clone())
+                .unwrap_or_default()
+        };
+        delta::compute(&baseline, &before).into_parts()
+    };
+
+    if let Err(e) = view::advance(&pane_id, &view_name, stored.as_ref(), &before) {
+        tb_core::output::print_error(&e.to_string());
+    }
 
     if let Err(e) = tmux::send_keys(&pane_id, text, true) {
         tb_core::output::print_error(&e.to_string());
@@ -52,6 +102,9 @@ pub fn run(target: &str, text: &str, no_enter: bool, force: bool, ctx: &OutputCt
             status: "sent".to_string(),
             pane: info,
             before,
+            view: view_name,
+            delta: delta_label.to_string(),
+            output,
             peer,
         },
         ctx,

@@ -150,6 +150,35 @@ pub fn save(v: &View) -> Result<()> {
     Ok(())
 }
 
+/// Persist `screen` as the new baseline for `view` on `pane`, bumping
+/// `revision` from `prior` (or starting at 1 if `prior` is `None`).
+///
+/// Used by `read`/`send`/`watch` (tranche B, task 6/7) after each has
+/// already decided what the caller's new baseline should be — the delta
+/// computation itself (which may deliberately ignore `prior` when `--full`
+/// is given) happens in the caller, not here. `prior` is taken by reference
+/// purely so callers that already loaded a `View` for delta purposes don't
+/// have to clone or re-load it just to read `.revision`.
+pub fn advance(pane: &PaneId, view: &str, prior: Option<&View>, screen: &str) -> Result<()> {
+    let server_pid = tmux::server_pid()?
+        .trim()
+        .parse::<u32>()
+        .map_err(|e| TcbError::CaptureError(format!("parse server pid: {e}")))?;
+    let revision = prior.map(|v| v.revision + 1).unwrap_or(1);
+    let captured_at = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap()
+        .as_secs_f64();
+    save(&View {
+        server_pid,
+        pane_id: pane.clone(),
+        view: view.to_string(),
+        captured_at,
+        revision,
+        screen: screen.to_string(),
+    })
+}
+
 /// Remove view files older than `VIEW_TTL_SECS`, matching the report
 /// sweep interval. Best-effort; ignores individual file errors.
 pub fn sweep() -> Result<()> {

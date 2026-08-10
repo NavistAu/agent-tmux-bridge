@@ -60,6 +60,19 @@ pub fn compute(old: &str, new: &str) -> Delta {
     Delta::Diff(compute_diff(old, new))
 }
 
+impl Delta {
+    /// The `delta=<label>` string and content body used across `read`,
+    /// `send`, and `watch`'s responses (spec §4a): `("none", "")`,
+    /// `("append", <tail>)`, or `("diff", <unified diff>)`.
+    pub fn into_parts(self) -> (&'static str, String) {
+        match self {
+            Delta::None => ("none", String::new()),
+            Delta::Append(s) => ("append", s),
+            Delta::Diff(s) => ("diff", s),
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -112,6 +125,19 @@ mod tests {
         let new = "z";
         // Must not panic on out-of-bounds slicing.
         assert!(matches!(compute(old, new), Delta::Diff(_)));
+    }
+
+    #[test]
+    fn into_parts_labels_match_variant() {
+        assert_eq!(Delta::None.into_parts(), ("none", String::new()));
+        assert_eq!(
+            Delta::Append("x".to_string()).into_parts(),
+            ("append", "x".to_string())
+        );
+        assert_eq!(
+            Delta::Diff("x".to_string()).into_parts(),
+            ("diff", "x".to_string())
+        );
     }
 
     #[test]
