@@ -13,5 +13,6 @@ pub mod sentinel;
 pub mod session;
 pub mod tmux;
 pub mod vault;
+pub mod view;
 
 pub use pane_id::PaneId;
