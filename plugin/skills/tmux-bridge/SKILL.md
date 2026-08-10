@@ -100,6 +100,8 @@ Reports older than 1 hour are swept automatically.
 
 **This detection is not exhaustive.** A `kind` other than `agent` does NOT mean the pane isn't a Claude session — only that it isn't *currently resolvable*. A session mid-turn, or running a Claude Code version predating cross-session messaging, has no session-registry entry, so it won't be detected or guarded. Don't treat an absent `peer` as proof a pane is safe to screen-scrape.
 
+**The guard can only ever fire on a marked pane.** An unmarked pane addressed by raw `%N` is rejected by the registration gate ("not registered — use `tb mark` first") before the agent guard is ever reached, and clearing that gate requires `--force` — which also bypasses the guard, per its second meaning above. So a caller reaching for a raw `%N` has already stepped around the guard; only the documented mark-then-use workflow gets its protection.
+
 ## Waiting for commands
 
 - **Short command:** `tb run <name> "<cmd>"` — blocks, returns `exit_code` + `diff`.

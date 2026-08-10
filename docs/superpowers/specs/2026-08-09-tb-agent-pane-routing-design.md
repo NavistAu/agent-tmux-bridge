@@ -53,6 +53,18 @@ An earlier draft proposed an out-of-band hook-and-transcript channel for those c
 
 **Treat the registry as an undocumented implementation detail.** Its path and schema are not part of the public docs. A missing file, absent field, or changed shape must degrade to "no peer resolved, no guard applied" — never to an error.
 
+**Verified (2026-08-09, post-implementation): a registry entry alone is not sufficient.** A `tmux`-field match was found to false-positive — an entry can exist for a session that never bound a `SendMessage` inbox socket, so it is not actually reachable. Empirically verified live, comparing five cases against Claude Code's own `ListAgents`:
+
+| Session | Registry entry | `messagingSocketPath` | Socket on disk | Appears in `ListAgents` |
+|---|---|---|---|---|
+| `example-proj-9a` | yes | present | exists | **yes** |
+| `pa-91` | yes | present | exists | **yes** |
+| `demo-sh-8f` | yes | **absent from the JSON** | — | **no** |
+| pid 21339 | **no entry** | — | socket exists | **no** |
+| pid 61126 | **no entry** | — | socket exists | **no** |
+
+All five pids were live at probe time, including the two that must resolve to no peer — pid liveness is not a signal `ListAgents` uses, and `resolve_peer` must not use it either. The rule that reproduces `ListAgents` exactly across all five cases: a pane is a reachable peer **iff** it has a registry entry, that entry's `messagingSocketPath` is present, and that path exists on disk as a Unix domain socket (`session::is_bound_socket`, a `stat` + `S_IFSOCK` check, not a connect attempt — it doesn't care whether anything is currently listening). Implemented in `session::resolve_in_dir`; see that module's doc comment and tests for the injectable filesystem-check plumbing.
+
 ## Scope of changes
 
 ### 1. `PaneKind::Agent`
