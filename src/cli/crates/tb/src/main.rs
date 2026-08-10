@@ -250,6 +250,31 @@ enum Commands {
         timeout: u64,
     },
 
+    /// Block until a pane's screen matches a predicate (await a handle,
+    /// watch a pane — see `tb await` for the former)
+    Watch {
+        /// Pane codeword (or raw ID with --force)
+        target: String,
+
+        /// Regex to match against the captured screen; returns once a line
+        /// matches
+        #[arg(long)]
+        until: Option<String>,
+
+        /// Return once the screen has been stable for this many
+        /// milliseconds (spinner/clock lines are tolerated)
+        #[arg(long)]
+        idle: Option<u64>,
+
+        /// Timeout in seconds
+        #[arg(long, default_value = "60")]
+        timeout: u64,
+
+        /// Named view to delta against; minted and returned if omitted
+        #[arg(long = "as")]
+        as_name: Option<String>,
+    },
+
     /// Print shell integration to source (enables invisible exit-code capture)
     Init {
         #[arg(long)] zsh: bool,
@@ -415,6 +440,24 @@ fn main() {
         } => {
             let ctx = output_ctx(cli.format, cli.plain, cli.v, cli.verbose, cli.report, false);
             commands::run::run(&target, &command, timeout, cli.force, &ctx)
+        }
+        Commands::Watch {
+            target,
+            until,
+            idle,
+            timeout,
+            as_name,
+        } => {
+            let ctx = output_ctx(cli.format, cli.plain, cli.v, cli.verbose, cli.report, false);
+            commands::watch::run(
+                &target,
+                until.as_deref(),
+                idle,
+                timeout,
+                as_name.as_deref(),
+                cli.force,
+                &ctx,
+            )
         }
         Commands::Init { zsh, bash, fish } => {
             let shell = if zsh { Some("zsh") } else if bash { Some("bash") }

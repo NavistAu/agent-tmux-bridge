@@ -542,6 +542,61 @@ impl Render for SendResponse {
     }
 }
 
+/// Response from `tb watch` (tranche B, task 7).
+#[derive(Debug, Serialize)]
+pub struct WatchResponse {
+    pub pane: PaneInfo,
+    /// The view slot this call advanced (spec §2/§4).
+    pub view: String,
+    /// `"none"`, `"append"`, or `"diff"` (spec §3/§4a).
+    pub delta: String,
+    /// The delta content as of whichever predicate fired. A fresh view
+    /// (no stored baseline) yields the whole screen here, the same
+    /// `delta::compute`-on-an-empty-baseline behaviour `read` relies on —
+    /// `watch` never suppresses its body the way `send` does.
+    pub output: String,
+    /// The screen line that matched `--until`, present only when `--until`
+    /// was given and fired. `None` when `--idle` fired instead, or when
+    /// `--until` was never passed.
+    pub matched: Option<String>,
+    /// `Some` only when `--force` bypassed the agent-pane guard (spec §3, §4
+    /// — `watch` is the fifth guarded call site alongside `send`/`read`/
+    /// `run`/`start`; see `SendResponse.peer`).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub peer: Option<Session>,
+}
+
+/// Level 0: `view`, `delta`, `matched` (only when `--until` fired), and the
+/// `output` delta body (spec §4a). `matched` is omitted entirely rather than
+/// emitted as `null` when absent — unlike `PaneInfo`'s optional fields
+/// (`opt_cell`), which are always-present-as-nullable columns in a table
+/// context, `matched` is a scalar on a single-response struct where "this
+/// predicate didn't fire" and "this predicate wasn't asked for" are both
+/// simply "nothing to report", so there is no table-row-shape reason to keep
+/// the key around. Level 3 adds the same six generic `PaneInfo` columns
+/// other single-pane responses add there; no `name`/`stable_id`, same
+/// "caller already named this pane" reason as `read`/`send`.
+impl Render for WatchResponse {
+    fn scalars(&self, level: u8) -> Vec<(&'static str, Scalar)> {
+        let mut scalars = vec![
+            ("view", Scalar::Str(self.view.clone())),
+            ("delta", Scalar::Str(self.delta.clone())),
+        ];
+        if let Some(m) = &self.matched {
+            scalars.push(("matched", Scalar::Str(m.clone())));
+        }
+        extend_peer(&mut scalars, &self.peer, level);
+        if level >= 3 {
+            extend_pane_metadata(&mut scalars, &self.pane);
+        }
+        scalars
+    }
+
+    fn payload(&self, _level: u8) -> Payload<'_> {
+        Payload::Body(&self.output)
+    }
+}
+
 /// Response from `tb signal`.
 #[derive(Debug, Serialize)]
 pub struct SignalResponse {

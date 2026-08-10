@@ -4,6 +4,7 @@ use crate::pane_id::PaneId;
 use crate::sentinel::{self, ShellSyntax};
 use crate::stability::Stability;
 use crate::tmux;
+use regex::Regex;
 use similar::TextDiff;
 use std::path::Path;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
@@ -209,6 +210,66 @@ fn wait_for_stabilization(pane: &PaneId, timeout: Duration) -> Result<String> {
         if stability.is_stable() {
             return Ok(current);
         }
+    }
+}
+
+/// Block until `pane`'s screen matches `until` (if given), has been stable
+/// (per `Stability`, which tolerates a spinner/clock line — spec §5) for at
+/// least `idle_ms` (if given), or `timeout` elapses — whichever predicate
+/// fires first (tranche B, task 7, spec §4). Neither predicate is given by
+/// `tb watch`'s CLI layer when both `until`/`idle_ms` are `None`; the
+/// `--idle 500` default is applied by the caller before this is reached.
+///
+/// Returns `(final_content, matched_line)`: `matched_line` is `Some` only
+/// when `until` fired. On timeout or a dead pane, returns `Err` — the
+/// caller must not persist a new view baseline in that case (spec §4: a
+/// timeout leaves the view untouched so a retry still deltas correctly).
+///
+/// Samples on the same 50ms cadence `wait_for_stabilization` uses. The idle
+/// predicate fires once `Stability::is_stable()` has held continuously for
+/// `idle_ms`, tracked via `stable_since`: reset to `None` the moment
+/// stability breaks, so a spinner settling and then changing again cannot
+/// be mistaken for having been stable since the earlier window.
+pub fn watch_pane(
+    pane: &PaneId,
+    until: Option<&Regex>,
+    idle_ms: Option<u64>,
+    timeout: Duration,
+) -> Result<(String, Option<String>)> {
+    let start = Instant::now();
+    let mut stability = Stability::new();
+    let mut stable_since: Option<Instant> = None;
+
+    loop {
+        if start.elapsed() > timeout {
+            return Err(TcbError::Timeout(timeout.as_secs()));
+        }
+        if !tmux::pane_exists(pane)? {
+            return Err(TcbError::CaptureError("pane died while watching".into()));
+        }
+
+        let content = strip_ansi(&tmux::capture_pane(pane, CAPTURE_DEPTH)?);
+        stability.push(&content);
+
+        if let Some(re) = until {
+            let matched = content.lines().find(|l| re.is_match(l)).map(str::to_string);
+            if let Some(line) = matched {
+                return Ok((content, Some(line)));
+            }
+        }
+
+        if let Some(ms) = idle_ms {
+            if stability.is_stable() {
+                let since = *stable_since.get_or_insert_with(Instant::now);
+                if since.elapsed() >= Duration::from_millis(ms) {
+                    return Ok((content, None));
+                }
+            } else {
+                stable_since = None;
+            }
+        }
+
+        std::thread::sleep(Duration::from_millis(50));
     }
 }
 

@@ -36,7 +36,7 @@ fn enter_copy_mode(pane_var: &str) -> TestStep<'static> {
 /// below index `results[]` by *Tcb-step position only*, skipping this step
 /// entirely, the same convention `test_list.rs`'s `TestStep::Shell` steps
 /// already rely on.
-fn write_agent_fixture_for_pane1() -> TestStep<'static> {
+pub(crate) fn write_agent_fixture_for_pane1() -> TestStep<'static> {
     TestStep::Shell(
         r#"
 PANE1_ID=$(tmux display-message -t $PANE1 -p '#{pane_id}')

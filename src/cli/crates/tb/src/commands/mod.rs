@@ -14,3 +14,4 @@ pub mod signal;
 pub mod start;
 pub mod status;
 pub mod vault;
+pub mod watch;
