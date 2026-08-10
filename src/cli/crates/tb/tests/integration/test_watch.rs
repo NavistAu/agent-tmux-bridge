@@ -36,9 +36,20 @@ fn test_watch_until_returns_when_pattern_appears_and_not_before() {
     results[0].assert_success();
     results[1].assert_success();
     results[2].assert_success();
+    // Tranche F: `send` now composes `submit` (transmit Enter, then block
+    // until the pane settles) before it returns, so part of the `sleep 1`
+    // may already have elapsed *inside* the `send` call itself, not only
+    // during the following `watch` call. Checking `watch`'s own
+    // `elapsed_ms` in isolation would then flake — check the combined
+    // wall-clock time across both calls instead, which is what actually
+    // proves the pattern could not have appeared before ~1s regardless of
+    // how that time split between the two.
+    let total_elapsed = results[1].elapsed_ms + results[2].elapsed_ms;
     assert!(
-        results[2].elapsed_ms >= 800,
-        "must not return before the pattern actually appears (~1s later), took {}ms",
+        total_elapsed >= 800,
+        "must not return before the pattern actually appears (~1s later), took {}ms total (send={}ms, watch={}ms)",
+        total_elapsed,
+        results[1].elapsed_ms,
         results[2].elapsed_ms
     );
     assert!(
