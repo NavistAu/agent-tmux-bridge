@@ -13,10 +13,24 @@
 //! `"main:@23.%175"`). Resolving a pane is: scan
 //! `<config_dir>/sessions/*.json`, find the entry whose `tmux` field's
 //! `%N` component equals the target `PaneId`.
+//!
+//! **A registry entry alone does not mean the pane is reachable.**
+//! Cross-session messaging (`SendMessage`) delivers over a per-session
+//! Unix inbox socket; a session only binds one when messaging is
+//! available to it. Bare-mode sessions and sessions with feature-flag
+//! evaluation disabled have a registry entry but no socket. A pane is a
+//! reachable peer **iff** its entry's `messagingSocketPath` is present
+//! **and** that path exists on disk as a socket — this reproduces
+//! Claude Code's own `ListAgents` exactly (verified 2026-08-09 across
+//! five live cases; see the design spec's "Verified and unverified
+//! facts"). Liveness of the owning pid is not part of the test: all five
+//! verified cases had a live pid, including the two that must resolve to
+//! no peer.
 
 use crate::pane_id::PaneId;
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
+use std::os::unix::fs::FileTypeExt;
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, OnceLock};
 
@@ -33,9 +47,9 @@ pub struct Session {
 /// Registry entry as Claude Code writes it. Only the fields tb needs are
 /// deserialized; live entries also carry `pid`, `startedAt`, `procStart`,
 /// `version`, `peerProtocol`, `entrypoint`, `nameSource`, `updatedAt`,
-/// `statusUpdatedAt`, `messagingSocketPath`, and sometimes `waitingFor` —
-/// none of that is declared here, so it is silently ignored rather than
-/// tracked (no `deny_unknown_fields`).
+/// `statusUpdatedAt`, and sometimes `waitingFor` — none of that is
+/// declared here, so it is silently ignored rather than tracked (no
+/// `deny_unknown_fields`).
 #[derive(Debug, Clone, Deserialize)]
 struct RegistryEntry {
     name: Option<String>,
@@ -48,6 +62,12 @@ struct RegistryEntry {
     status: Option<String>,
     /// `<session>:@<window>.<%pane>`, e.g. `"main:@23.%175"`.
     tmux: Option<String>,
+    /// Path to the session's cross-session-messaging inbox socket. Absent
+    /// (missing or `null`) for bare-mode sessions and sessions with
+    /// messaging disabled — see the module docs for why this gates
+    /// reachability rather than the entry's mere presence.
+    #[serde(rename = "messagingSocketPath")]
+    messaging_socket_path: Option<String>,
 }
 
 /// `$CLAUDE_CONFIG_DIR` when set and non-empty, `~/.claude` otherwise.
@@ -124,10 +144,36 @@ fn cached_scan(dir: &Path) -> Vec<RegistryEntry> {
     entries
 }
 
+/// True when `path` exists on disk as a Unix domain socket. A single
+/// `stat`, not a connect attempt — cheap enough to call per candidate
+/// entry, and it doesn't care whether anything is currently listening
+/// (dropping a `UnixListener` closes the fd but leaves the socket special
+/// file in place, which is still a bound inbox from `SendMessage`'s point
+/// of view). A missing path, a regular file, or a directory at that path
+/// all return `false` rather than erroring.
+fn is_bound_socket(path: &Path) -> bool {
+    std::fs::metadata(path)
+        .map(|meta| meta.file_type().is_socket())
+        .unwrap_or(false)
+}
+
 /// Find the registry entry whose `tmux` field names `pane`, within
 /// `sessions_dir`. Split out from `resolve_peer` so it can be unit tested
 /// against fixture directories without touching real env vars.
 fn resolve_in_dir(pane: &PaneId, sessions_dir: &Path) -> Option<Session> {
+    resolve_in_dir_with_socket_check(pane, sessions_dir, is_bound_socket)
+}
+
+/// Core of `resolve_in_dir`, with the socket-existence check taken as a
+/// parameter (mirrors `config_dir_from`'s injectable env lookup) so unit
+/// tests can assert "this path is/isn't a bound socket" without binding a
+/// real one — see the `is_bound_socket`-specific test below for the case
+/// that does exercise the real filesystem check.
+fn resolve_in_dir_with_socket_check(
+    pane: &PaneId,
+    sessions_dir: &Path,
+    socket_exists: impl Fn(&Path) -> bool,
+) -> Option<Session> {
     let entries = cached_scan(sessions_dir);
     let target = pane.as_str();
     for entry in &entries {
@@ -140,9 +186,16 @@ fn resolve_in_dir(pane: &PaneId, sessions_dir: &Path) -> Option<Session> {
         if pane_component != target {
             continue;
         }
-        // This is the entry that claims `pane` — a missing `name` invalidates
-        // the match itself rather than falling through to scan further
-        // entries (duplicate `tmux` claims are not expected).
+        // This is the entry that claims `pane` — reachability and a missing
+        // `name` both invalidate the match itself rather than falling
+        // through to scan further entries (duplicate `tmux` claims are not
+        // expected). An absent `messagingSocketPath`, or a path that isn't
+        // a bound socket on disk, means this session has no inbox: not a
+        // reachable peer, degrade to no match at all.
+        let socket_path = entry.messaging_socket_path.as_deref()?;
+        if !socket_exists(Path::new(socket_path)) {
+            return None;
+        }
         let name = entry.name.clone()?;
         return Some(Session {
             name,
@@ -268,15 +321,37 @@ mod tests {
         PaneId::parse(s).unwrap()
     }
 
+    /// Binds a real Unix domain socket at a short, uniquely named path and
+    /// returns the path. For tests that exercise `resolve_in_dir` itself
+    /// (the production `is_bound_socket` filesystem check), as opposed to
+    /// `resolve_in_dir_with_socket_check` tests below which inject a fake
+    /// predicate instead. Binding and immediately dropping the listener is
+    /// enough — POSIX doesn't unlink a Unix socket's path on `close()`, so
+    /// the special file stays on disk exactly as `is_bound_socket` expects.
+    /// Deliberately NOT placed under a fixture dir from `unique_dir`: a
+    /// `sockaddr_un` path is capped at ~104-108 bytes depending on
+    /// platform, and `unique_dir`'s tag+timestamp names nested under a
+    /// second directory can get close to that.
+    fn bind_test_socket() -> String {
+        static SEQ: AtomicU64 = AtomicU64::new(0);
+        let seq = SEQ.fetch_add(1, Ordering::Relaxed);
+        let path = std::env::temp_dir().join(format!("tb-t-{}-{seq:x}.sock", std::process::id()));
+        std::os::unix::net::UnixListener::bind(&path).unwrap();
+        path.to_string_lossy().into_owned()
+    }
+
     // --- resolve_in_dir: the core matching logic, no env vars involved ---
 
     #[test]
     fn resolves_well_formed_entry_by_pane_id() {
         let dir = unique_dir("wellformed");
+        let sock = bind_test_socket();
         write_entry(
             &dir,
             "12345.json",
-            r#"{"name":"pa-91","sessionId":"sid-1","kind":"interactive","cwd":"/home/u/work","status":"idle","tmux":"main:@23.%175"}"#,
+            &format!(
+                r#"{{"name":"pa-91","sessionId":"sid-1","kind":"interactive","cwd":"/home/u/work","status":"idle","tmux":"main:@23.%175","messagingSocketPath":"{sock}"}}"#
+            ),
         );
         let session = resolve_in_dir(&pane("%175"), &dir).expect("should resolve");
         assert_eq!(session.name, "pa-91");
@@ -289,10 +364,13 @@ mod tests {
     #[test]
     fn short_pane_does_not_false_match_longer_pane() {
         let dir = unique_dir("prefix");
+        let sock = bind_test_socket();
         write_entry(
             &dir,
             "99826.json",
-            r#"{"name":"pa-91","sessionId":"sid-1","tmux":"main:@23.%175"}"#,
+            &format!(
+                r#"{{"name":"pa-91","sessionId":"sid-1","tmux":"main:@23.%175","messagingSocketPath":"{sock}"}}"#
+            ),
         );
         // %17 must not match an entry recorded against %175.
         assert!(resolve_in_dir(&pane("%17"), &dir).is_none());
@@ -303,10 +381,13 @@ mod tests {
     #[test]
     fn returns_none_for_pane_with_no_entry() {
         let dir = unique_dir("noentry");
+        let sock = bind_test_socket();
         write_entry(
             &dir,
             "1.json",
-            r#"{"name":"other","sessionId":"sid","tmux":"main:@1.%1"}"#,
+            &format!(
+                r#"{{"name":"other","sessionId":"sid","tmux":"main:@1.%1","messagingSocketPath":"{sock}"}}"#
+            ),
         );
         assert!(resolve_in_dir(&pane("%999"), &dir).is_none());
     }
@@ -314,10 +395,16 @@ mod tests {
     #[test]
     fn entry_missing_name_yields_none() {
         let dir = unique_dir("noname");
+        let sock = bind_test_socket();
+        // Carries a valid, bound socket so this test isolates "missing
+        // name" as the reason for `None`, rather than conflating it with
+        // the socket check added by the reachability fix.
         write_entry(
             &dir,
             "2.json",
-            r#"{"sessionId":"sid","tmux":"main:@1.%42"}"#,
+            &format!(
+                r#"{{"sessionId":"sid","tmux":"main:@1.%42","messagingSocketPath":"{sock}"}}"#
+            ),
         );
         assert!(resolve_in_dir(&pane("%42"), &dir).is_none());
     }
@@ -325,11 +412,14 @@ mod tests {
     #[test]
     fn malformed_json_does_not_block_sibling_entry() {
         let dir = unique_dir("malformed");
+        let sock = bind_test_socket();
         write_entry(&dir, "bad.json", "{ this is not json");
         write_entry(
             &dir,
             "good.json",
-            r#"{"name":"sibling","sessionId":"sid","tmux":"main:@1.%7"}"#,
+            &format!(
+                r#"{{"name":"sibling","sessionId":"sid","tmux":"main:@1.%7","messagingSocketPath":"{sock}"}}"#
+            ),
         );
         let session = resolve_in_dir(&pane("%7"), &dir).expect("sibling should still resolve");
         assert_eq!(session.name, "sibling");
@@ -338,10 +428,13 @@ mod tests {
     #[test]
     fn unrecognised_status_still_resolves_verbatim() {
         let dir = unique_dir("unkstatus");
+        let sock = bind_test_socket();
         write_entry(
             &dir,
             "3.json",
-            r#"{"name":"n","sessionId":"sid","status":"something-new","tmux":"main:@1.%9"}"#,
+            &format!(
+                r#"{{"name":"n","sessionId":"sid","status":"something-new","tmux":"main:@1.%9","messagingSocketPath":"{sock}"}}"#
+            ),
         );
         let session = resolve_in_dir(&pane("%9"), &dir).unwrap();
         assert_eq!(session.status.as_deref(), Some("something-new"));
@@ -350,10 +443,13 @@ mod tests {
     #[test]
     fn null_status_resolves_with_none() {
         let dir = unique_dir("nullstatus");
+        let sock = bind_test_socket();
         write_entry(
             &dir,
             "4.json",
-            r#"{"name":"n","sessionId":"sid","status":null,"tmux":"main:@1.%10"}"#,
+            &format!(
+                r#"{{"name":"n","sessionId":"sid","status":null,"tmux":"main:@1.%10","messagingSocketPath":"{sock}"}}"#
+            ),
         );
         let session = resolve_in_dir(&pane("%10"), &dir).unwrap();
         assert_eq!(session.status, None);
@@ -362,10 +458,13 @@ mod tests {
     #[test]
     fn absent_status_resolves_with_none() {
         let dir = unique_dir("absentstatus");
+        let sock = bind_test_socket();
         write_entry(
             &dir,
             "5.json",
-            r#"{"name":"n","sessionId":"sid","tmux":"main:@1.%11"}"#,
+            &format!(
+                r#"{{"name":"n","sessionId":"sid","tmux":"main:@1.%11","messagingSocketPath":"{sock}"}}"#
+            ),
         );
         let session = resolve_in_dir(&pane("%11"), &dir).unwrap();
         assert_eq!(session.status, None);
@@ -416,13 +515,118 @@ mod tests {
     #[test]
     fn bg_kind_resolves_like_interactive() {
         let dir = unique_dir("bgkind");
+        let sock = bind_test_socket();
         write_entry(
             &dir,
             "6.json",
-            r#"{"name":"n","sessionId":"sid","kind":"bg","tmux":"main:@1.%12"}"#,
+            &format!(
+                r#"{{"name":"n","sessionId":"sid","kind":"bg","tmux":"main:@1.%12","messagingSocketPath":"{sock}"}}"#
+            ),
         );
         let session = resolve_in_dir(&pane("%12"), &dir).unwrap();
         assert_eq!(session.kind, "bg");
+    }
+
+    // --- reachability: a registry entry alone is not enough (this fix) ---
+    //
+    // Reproduces the five live cases from the design spec's "Verified and
+    // unverified facts": an entry with a socket that exists resolves; an
+    // entry with no `messagingSocketPath` at all (`demo-sh-8f`) does not; a
+    // pid with no registry entry at all (the two bare pids) already can't
+    // reach this code (no `tmux`-matching entry exists), covered by
+    // `returns_none_for_pane_with_no_entry` above.
+    //
+    // These use `resolve_in_dir_with_socket_check` with an injected
+    // predicate rather than `bind_test_socket`, so "exists" / "doesn't
+    // exist" is asserted without depending on real socket I/O at all.
+
+    #[test]
+    fn socket_present_and_existing_resolves() {
+        let dir = unique_dir("sock-present");
+        write_entry(
+            &dir,
+            "1.json",
+            r#"{"name":"example-proj-9a","sessionId":"sid","status":"waiting","tmux":"main:@1.%188","messagingSocketPath":"/run/claude/9a.sock"}"#,
+        );
+        let session = resolve_in_dir_with_socket_check(&pane("%188"), &dir, |_path| true).unwrap();
+        assert_eq!(session.name, "example-proj-9a");
+    }
+
+    #[test]
+    fn messaging_socket_path_absent_yields_none() {
+        // Mirrors `demo-sh-8f`: a registry entry with no `messagingSocketPath`
+        // field at all.
+        let dir = unique_dir("sock-absent-field");
+        write_entry(
+            &dir,
+            "1.json",
+            r#"{"name":"demo-sh-8f","sessionId":"sid","tmux":"main:@1.%200"}"#,
+        );
+        // The predicate would say "yes" to anything asked — proves the
+        // `None` comes from the missing field, not a `false` from the check.
+        assert!(resolve_in_dir_with_socket_check(&pane("%200"), &dir, |_path| true).is_none());
+    }
+
+    #[test]
+    fn messaging_socket_path_present_but_missing_on_disk_yields_none() {
+        let dir = unique_dir("sock-missing-on-disk");
+        write_entry(
+            &dir,
+            "1.json",
+            r#"{"name":"stale","sessionId":"sid","tmux":"main:@1.%201","messagingSocketPath":"/run/claude/gone.sock"}"#,
+        );
+        assert!(resolve_in_dir_with_socket_check(&pane("%201"), &dir, |_path| false).is_none());
+    }
+
+    #[test]
+    fn only_socket_bound_entry_resolves_among_mixed_entries() {
+        let dir = unique_dir("sock-mixed");
+        write_entry(
+            &dir,
+            "bound.json",
+            r#"{"name":"pa-91","sessionId":"sid-1","tmux":"main:@1.%210","messagingSocketPath":"/run/claude/bound.sock"}"#,
+        );
+        write_entry(
+            &dir,
+            "nofield.json",
+            r#"{"name":"demo-sh-8f","sessionId":"sid-2","tmux":"main:@1.%211"}"#,
+        );
+        write_entry(
+            &dir,
+            "stale.json",
+            r#"{"name":"stale","sessionId":"sid-3","tmux":"main:@1.%212","messagingSocketPath":"/run/claude/stale.sock"}"#,
+        );
+        // Only `/run/claude/bound.sock` "exists"; the other two entries'
+        // sockets (or absent field) must not resolve.
+        let socket_exists = |path: &Path| path == Path::new("/run/claude/bound.sock");
+
+        assert_eq!(
+            resolve_in_dir_with_socket_check(&pane("%210"), &dir, socket_exists).map(|s| s.name),
+            Some("pa-91".to_string())
+        );
+        assert!(resolve_in_dir_with_socket_check(&pane("%211"), &dir, socket_exists).is_none());
+        assert!(resolve_in_dir_with_socket_check(&pane("%212"), &dir, socket_exists).is_none());
+    }
+
+    // --- is_bound_socket: the real filesystem check, exercised directly ---
+
+    #[test]
+    fn is_bound_socket_true_for_a_real_bound_socket() {
+        let sock = bind_test_socket();
+        assert!(is_bound_socket(Path::new(&sock)));
+    }
+
+    #[test]
+    fn is_bound_socket_false_for_nonexistent_path() {
+        let dir = unique_dir("no-such-socket");
+        assert!(!is_bound_socket(&dir.join("nope.sock")));
+    }
+
+    #[test]
+    fn is_bound_socket_false_for_a_regular_file() {
+        let dir = unique_dir("regular-file-not-socket");
+        write_entry(&dir, "plain.txt", "not a socket");
+        assert!(!is_bound_socket(&dir.join("plain.txt")));
     }
 
     // --- config_dir: env fallback logic, injectable so no real env mutation is needed ---
@@ -479,10 +683,13 @@ mod tests {
     fn resolve_peer_end_to_end_resolves_and_honours_config_dir_env() {
         let _guard = ENV_LOCK.lock().unwrap_or_else(|p| p.into_inner());
         let dir = unique_dir("e2e");
+        let sock = bind_test_socket();
         write_entry(
             &dir.join("sessions"),
             "7.json",
-            r#"{"name":"e2e-session","sessionId":"sid","tmux":"main:@1.%55"}"#,
+            &format!(
+                r#"{{"name":"e2e-session","sessionId":"sid","tmux":"main:@1.%55","messagingSocketPath":"{sock}"}}"#
+            ),
         );
         let prior_config = std::env::var("CLAUDE_CONFIG_DIR").ok();
         let prior_tmux_pane = std::env::var("TMUX_PANE").ok();
@@ -587,10 +794,13 @@ mod tests {
     #[test]
     fn guard_refuses_resolved_peer_without_force() {
         let dir = unique_dir("guard-refuse");
+        let sock = bind_test_socket();
         write_entry(
             &dir.join("sessions"),
             "1.json",
-            r#"{"name":"skilleval-c0","sessionId":"sid","status":"idle","tmux":"main:@1.%20"}"#,
+            &format!(
+                r#"{{"name":"skilleval-c0","sessionId":"sid","status":"idle","tmux":"main:@1.%20","messagingSocketPath":"{sock}"}}"#
+            ),
         );
         with_env(&dir, None, || {
             let boxed = guard_agent_pane("worker", &pane("%20"), false)
@@ -621,10 +831,13 @@ mod tests {
     #[test]
     fn guard_uses_unknown_for_null_status() {
         let dir = unique_dir("guard-nullstatus");
+        let sock = bind_test_socket();
         write_entry(
             &dir.join("sessions"),
             "1.json",
-            r#"{"name":"n","sessionId":"sid","status":null,"tmux":"main:@1.%21"}"#,
+            &format!(
+                r#"{{"name":"n","sessionId":"sid","status":null,"tmux":"main:@1.%21","messagingSocketPath":"{sock}"}}"#
+            ),
         );
         with_env(&dir, None, || {
             let (tcb_err, _) = *guard_agent_pane("worker", &pane("%21"), false).unwrap_err();
@@ -635,10 +848,13 @@ mod tests {
     #[test]
     fn guard_force_bypasses_and_returns_session() {
         let dir = unique_dir("guard-forced");
+        let sock = bind_test_socket();
         write_entry(
             &dir.join("sessions"),
             "1.json",
-            r#"{"name":"skilleval-c0","sessionId":"sid","status":"idle","tmux":"main:@1.%22"}"#,
+            &format!(
+                r#"{{"name":"skilleval-c0","sessionId":"sid","status":"idle","tmux":"main:@1.%22","messagingSocketPath":"{sock}"}}"#
+            ),
         );
         with_env(&dir, None, || {
             let outcome = guard_agent_pane("worker", &pane("%22"), true).unwrap();

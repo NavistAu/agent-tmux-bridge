@@ -22,6 +22,15 @@ fn enter_copy_mode(pane_var: &str) -> TestStep<'static> {
 /// `~/.claude` — no env var setup needed, unlike `test_unmark_without_name_
 /// uses_current_pane`'s `$TMUX_PANE` export.
 ///
+/// Also binds a real Unix domain socket at the path the fixture claims as
+/// `messagingSocketPath` — reachability now requires one to exist on disk
+/// (see `session::is_bound_socket`), not just a registry entry. `python3`
+/// binds and immediately closes it: the special file stays on disk after
+/// close (POSIX doesn't unlink on close), which is all `is_bound_socket`
+/// checks for. `python3` is installed in the integration image
+/// (`Dockerfile.integration`); no other socket-capable tool is guaranteed
+/// there.
+///
 /// A `TestStep::Shell` step, note, produces no entry in `docker_test`'s
 /// returned `Vec<CommandResult>` — only `TestStep::Tcb` steps do. Tests
 /// below index `results[]` by *Tcb-step position only*, skipping this step
@@ -32,8 +41,9 @@ fn write_agent_fixture_for_pane1() -> TestStep<'static> {
         r#"
 PANE1_ID=$(tmux display-message -t $PANE1 -p '#{pane_id}')
 mkdir -p ~/.claude/sessions
+python3 -c "import socket; s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM); s.bind('/home/probeuser/.claude/sessions/9001.sock'); s.close()"
 cat > ~/.claude/sessions/9001.json <<EOF
-{"name":"peer-1","sessionId":"sid-1","kind":"interactive","cwd":"/home/probeuser","status":"idle","tmux":"main:@1.$PANE1_ID"}
+{"name":"peer-1","sessionId":"sid-1","kind":"interactive","cwd":"/home/probeuser","status":"idle","tmux":"main:@1.$PANE1_ID","messagingSocketPath":"/home/probeuser/.claude/sessions/9001.sock"}
 EOF
 "#,
     )
