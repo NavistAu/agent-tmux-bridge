@@ -98,6 +98,49 @@ fn test_run_multiline_output() {
 }
 
 #[test]
+fn test_run_against_animated_tui_completes() {
+    // Tranche B, task 4: `run_command`'s repl/tui/unknown path
+    // (`wait_for_stabilization`) must tolerate a line that changes on its
+    // own cadence (spinner, elapsed-time counter) rather than waiting for
+    // exact screen equality forever. Put a REPL (python3) in the pane so
+    // `run_command` takes that path, then have it spawn a background
+    // thread that rewrites one line in place every 30ms — everything else
+    // on screen goes static almost immediately. Before this fix, `tb run`
+    // here can only time out.
+    let animate = "import sys,time,threading,itertools; threading.Thread(target=lambda: [(sys.stdout.write('\\rspin:%d  ' % n), sys.stdout.flush(), time.sleep(0.03)) for n in itertools.count()], daemon=True).start()";
+
+    let results = docker_test(&[
+        TestStep::Tcb(&["mark", "run-anim", "--pane", "$PANE1"]),
+        TestStep::Shell("tmux send-keys -t $PANE1 'python3' Enter"),
+        TestStep::Sleep(800),
+        TestStep::Tcb(&[
+            "run",
+            "run-anim",
+            animate,
+            "--timeout",
+            "5",
+            "--format",
+            "json",
+        ]),
+    ]);
+
+    results[0].assert_success();
+    results[1].assert_success();
+    assert!(
+        results[1].elapsed_ms < 4000,
+        "should stabilize well before the 5s timeout, took {}ms",
+        results[1].elapsed_ms
+    );
+
+    let json = results[1].json();
+    let diff = json["diff"].as_str().expect("should have diff field");
+    assert!(
+        diff.contains("spin:"),
+        "diff should contain the animated line, got: {diff}"
+    );
+}
+
+#[test]
 fn test_run_refuses_unregistered_pane() {
     let results = docker_tb_test(&[&["run", "nonexistent-pane", "echo hi"]]);
 

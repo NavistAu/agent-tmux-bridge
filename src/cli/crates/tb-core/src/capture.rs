@@ -2,10 +2,16 @@ use crate::error::{Result, TcbError};
 use crate::handle::{CaptureStrategy, Handle};
 use crate::pane_id::PaneId;
 use crate::sentinel::{self, ShellSyntax};
+use crate::stability::Stability;
 use crate::tmux;
 use similar::TextDiff;
 use std::path::Path;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+
+/// Cap on `Handle::poll_samples`, matching `Stability`'s rolling window
+/// (see `stability.rs`'s `WINDOW`) — no point persisting more history than
+/// the predicate ever looks at.
+const POLL_STABILITY_WINDOW: usize = 5;
 
 /// Compute a unified diff between before and after pane content.
 pub fn compute_diff(before: &str, after: &str) -> String {
@@ -169,10 +175,16 @@ pub fn run_command(pane: &PaneId, cmd: &str, timeout: Duration) -> Result<RunRes
 
 /// Wait for pane content to stabilize after sending a command.
 /// Returns the stabilized pane content (already ANSI-stripped).
+///
+/// "Stable" is judged by the volatility-tolerant comparator (`Stability`):
+/// a line that keeps changing on its own cadence (a spinner, an elapsed-time
+/// counter) is excluded from the comparison rather than defeating it forever.
 fn wait_for_stabilization(pane: &PaneId, timeout: Duration) -> Result<String> {
     let start = Instant::now();
     std::thread::sleep(Duration::from_millis(50));
-    let mut last = strip_ansi(&tmux::capture_pane(pane, 500)?);
+    let mut stability = Stability::new();
+    let mut current = strip_ansi(&tmux::capture_pane(pane, 500)?);
+    stability.push(&current);
 
     loop {
         if start.elapsed() > timeout {
@@ -183,12 +195,12 @@ fn wait_for_stabilization(pane: &PaneId, timeout: Duration) -> Result<String> {
         }
 
         std::thread::sleep(Duration::from_millis(50));
-        let current = strip_ansi(&tmux::capture_pane(pane, 500)?);
+        current = strip_ansi(&tmux::capture_pane(pane, 500)?);
+        stability.push(&current);
 
-        if current == last {
+        if stability.is_stable() {
             return Ok(current);
         }
-        last = current;
     }
 }
 
@@ -383,7 +395,7 @@ pub fn start_command(pane: &PaneId, pane_name: Option<&str>, cmd: &str) -> Resul
         before_snapshot: before,
         diff: None,
         elapsed: None,
-        last_poll_snapshot: None,
+        poll_samples: Vec::new(),
         pane_kind: Some(kind),
         capture_strategy: strategy,
         nonce,
@@ -453,14 +465,27 @@ pub fn poll_handle(handle: &mut Handle) -> Result<()> {
         _ => {
             handle.diff = Some(compute_diff(&handle.before_snapshot, &current));
             if current != handle.before_snapshot {
-                if let Some(ref last) = handle.last_poll_snapshot {
-                    if &current == last {
-                        handle.status = "completed".to_string();
-                        handle.elapsed = Some(handle.compute_elapsed());
-                    }
+                // Replay the persisted rolling window (populated by earlier
+                // polls) plus this sample through the volatility-tolerant
+                // predicate. A single exact-equality comparison against the
+                // previous poll (the old behaviour) never settles on an
+                // animated pane; accumulating history across polls lets the
+                // predicate eventually classify the animated line as
+                // volatile and exclude it.
+                let mut stability = Stability::new();
+                for sample in &handle.poll_samples {
+                    stability.push(sample);
+                }
+                stability.push(&current);
+                if stability.is_stable() {
+                    handle.status = "completed".to_string();
+                    handle.elapsed = Some(handle.compute_elapsed());
                 }
             }
-            handle.last_poll_snapshot = Some(current);
+            handle.poll_samples.push(current);
+            if handle.poll_samples.len() > POLL_STABILITY_WINDOW {
+                handle.poll_samples.remove(0);
+            }
         }
     }
 
