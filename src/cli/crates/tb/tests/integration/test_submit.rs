@@ -179,12 +179,16 @@ fn test_send_no_enter_then_submit_submits() {
 }
 
 /// The view baseline `send` leaves behind is the post-send screen (text
-/// already sitting in the pane), not the pre-send one — proven indirectly:
-/// a `read` against the same view immediately after a `send --no-enter`
-/// sees `delta=none`, because nothing changed the pane between `send`'s own
-/// post-send capture and this read (no Enter fired yet). Against the old
-/// pre-send baseline, this read would have seen the typed text itself as a
-/// new (non-`none`) delta.
+/// already sitting in the pane), not the pre-send one, and — the property
+/// that actually broke live against a slow-rendering TUI — that screen must
+/// genuinely *contain* the sent text, not just be "whatever the pane looked
+/// like right after the `send-keys` call returned". Proven two ways: a
+/// `--full` read on a separate view directly asserts the live pane content
+/// contains the token; a plain `read` against `send`'s own view sees
+/// `delta=none`, because nothing changed the pane between `send`'s own
+/// post-send capture and this read (no Enter fired yet) — against the old
+/// (too-early) capture, this read would have seen the typed text itself as
+/// a new (non-`none`) delta instead.
 #[test]
 fn test_view_baseline_after_send_is_post_send_screen() {
     let results = docker_test(&[
@@ -200,14 +204,46 @@ fn test_view_baseline_after_send_is_post_send_screen() {
             "--format",
             "json",
         ]), // [2]
-        TestStep::Tcb(&["read", "postsend-view", "--as", "pv1", "--format", "json"]), // [3]
+        // A *different* view name — `--full` resets whatever view it's
+        // given (clearing its own pending_text), so proving "the live pane
+        // now contains the token" must not reuse `pv1`, or it would
+        // overwrite the very baseline the next step needs to still hold
+        // `send`'s own advance, not this read's.
+        TestStep::Tcb(&[
+            "read",
+            "postsend-view",
+            "--as",
+            "pv2",
+            "--full",
+            "--format",
+            "json",
+        ]), // [3]
+        TestStep::Tcb(&["read", "postsend-view", "--as", "pv1", "--format", "json"]), // [4]
     ]);
 
     for r in &results {
         r.assert_success();
     }
 
-    let json = results[3].json();
+    // Direct proof of the property that broke live: the screen the pane
+    // actually rendered contains the text `send` transmitted. Without
+    // `settle`ing before the post-send capture, a slow-to-render TUI could
+    // still be showing the pre-send screen at capture time, and the text
+    // would be missing here.
+    let full_json = results[3].json();
+    assert!(
+        full_json["output"]
+            .as_str()
+            .unwrap()
+            .contains("POSTSEND_VIEW_TOKEN"),
+        "the pane must have actually rendered the sent text by the time \
+         send captures its post-send baseline: {full_json}"
+    );
+
+    // The view's baseline after send must already be *that* rendered
+    // screen (the typed text included), not the pre-send one — a `none`
+    // delta here proves it, since nothing has changed the pane since.
+    let json = results[4].json();
     assert_eq!(
         json["delta"], "none",
         "the view's baseline after send must already be the post-send \

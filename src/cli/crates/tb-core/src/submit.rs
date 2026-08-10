@@ -72,6 +72,58 @@ pub struct SubmitOutcome {
     pub screen: String,
 }
 
+/// Sample `pane` every `SAMPLE_MS`, seeding the comparison window with
+/// `seed` (whatever the pane looked like right before this call — the
+/// screen before Enter, or the screen before the just-transmitted text),
+/// until the screen has held steady — ignoring lines `stability.rs`
+/// classifies as volatile/animated — for `SETTLE_IDLE_MS`. Returns the
+/// settled capture plus the volatile-line set accumulated while waiting,
+/// for callers that need to judge against it (`submit_pane`, below).
+///
+/// One implementation, two callers: `submit_pane` uses it to wait for a
+/// pane to react to Enter, and `commands::send::run` uses it to wait for a
+/// pane to finish *rendering the text it just transmitted* before capturing
+/// the baseline `submit` will later judge against. Both are the same
+/// problem — capturing on the instant right after a transmit races
+/// whatever the pane hasn't drawn yet — so both get the same fix rather
+/// than a fixed sleep in one spot and real settling in the other.
+///
+/// Because reaching the idle threshold requires observing continuous
+/// stability for a full `SETTLE_IDLE_MS`, this unconditionally takes at
+/// least that long, regardless of how quickly the pane's content actually
+/// settles — which is exactly what also makes it double as the gap a
+/// following Enter needs to avoid landing inside the same input burst as
+/// the text (see `commands::send`'s doc comment and the design spec for why
+/// a fixed `sleep` was replaced by this).
+pub fn settle(pane: &PaneId, seed: &str, timeout: Duration) -> Result<(String, HashSet<usize>)> {
+    let start = Instant::now();
+    let mut stability = Stability::new();
+    stability.push(seed);
+    let mut current = strip_ansi(&tmux::capture_pane(pane, CAPTURE_DEPTH)?);
+    stability.push(&current);
+    let mut stable_since: Option<Instant> = None;
+
+    loop {
+        if stability.is_stable() {
+            let since = *stable_since.get_or_insert_with(Instant::now);
+            if since.elapsed() >= Duration::from_millis(SETTLE_IDLE_MS) {
+                return Ok((current, stability.volatile_lines()));
+            }
+        } else {
+            stable_since = None;
+        }
+        if start.elapsed() > timeout {
+            return Err(TcbError::Timeout(timeout.as_secs()));
+        }
+        if !tmux::pane_exists(pane)? {
+            return Err(TcbError::CaptureError("pane died while settling".into()));
+        }
+        std::thread::sleep(Duration::from_millis(SAMPLE_MS));
+        current = strip_ansi(&tmux::capture_pane(pane, CAPTURE_DEPTH)?);
+        stability.push(&current);
+    }
+}
+
 /// Transmit Enter to `pane`, wait for the screen to settle, and judge
 /// whether the view's stored `pending_text` was submitted.
 ///
@@ -100,42 +152,13 @@ pub fn submit_pane(pane: &PaneId, view_name: &str, timeout: Duration) -> Result<
     let pending_text = stored.as_ref().and_then(|v| v.pending_text.clone());
 
     tmux::send_enter(pane)?;
-
-    let start = Instant::now();
-    let mut stability = Stability::new();
-    // Seed the window with the baseline so the very first post-Enter
-    // sample is compared against "what the pane looked like right before
-    // Enter", not against nothing.
-    stability.push(&baseline);
-    let mut current = strip_ansi(&tmux::capture_pane(pane, CAPTURE_DEPTH)?);
-    stability.push(&current);
-    let mut stable_since: Option<Instant> = None;
-
-    loop {
-        if stability.is_stable() {
-            let since = *stable_since.get_or_insert_with(Instant::now);
-            if since.elapsed() >= Duration::from_millis(SETTLE_IDLE_MS) {
-                break;
-            }
-        } else {
-            stable_since = None;
-        }
-        if start.elapsed() > timeout {
-            return Err(TcbError::Timeout(timeout.as_secs()));
-        }
-        if !tmux::pane_exists(pane)? {
-            return Err(TcbError::CaptureError("pane died during submit".into()));
-        }
-        std::thread::sleep(Duration::from_millis(SAMPLE_MS));
-        current = strip_ansi(&tmux::capture_pane(pane, CAPTURE_DEPTH)?);
-        stability.push(&current);
-    }
+    let (current, volatile_lines) = settle(pane, &baseline, timeout)?;
 
     let status = judge(
         &baseline,
         pending_text.as_deref(),
         &current,
-        &stability.volatile_lines(),
+        &volatile_lines,
     );
 
     view::advance(pane, view_name, stored.as_ref(), &current, None)?;
