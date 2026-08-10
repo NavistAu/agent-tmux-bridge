@@ -151,6 +151,22 @@ enum Commands {
         full: bool,
     },
 
+    /// Transmit Enter and report whether the pending text from the last
+    /// `send` was actually submitted (tranche F) — `send` composes this
+    /// automatically unless `--no-enter` was passed.
+    Submit {
+        /// Pane codeword (or raw ID with --force)
+        target: String,
+
+        /// Timeout in seconds
+        #[arg(long, default_value = "60")]
+        timeout: u64,
+
+        /// Named view to judge/advance; minted and returned if omitted
+        #[arg(long = "as")]
+        as_name: Option<String>,
+    },
+
     /// Send a signal key (C-c, C-d, Escape, etc.)
     Signal {
         /// Pane codeword (or raw ID with --force)
@@ -361,6 +377,14 @@ fn main() {
         } => {
             let ctx = output_ctx(cli.format, cli.plain, cli.v, cli.verbose, cli.report, false);
             commands::send::run(&target, &text, no_enter, as_name.as_deref(), full, cli.force, &ctx)
+        }
+        Commands::Submit {
+            target,
+            timeout,
+            as_name,
+        } => {
+            let ctx = output_ctx(cli.format, cli.plain, cli.v, cli.verbose, cli.report, false);
+            commands::submit::run(&target, timeout, as_name.as_deref(), cli.force, &ctx)
         }
         Commands::Signal { target, key } => {
             let ctx = output_ctx(cli.format, cli.plain, cli.v, cli.verbose, cli.report, false);

@@ -1,14 +1,34 @@
-use tb_core::capture::strip_ansi;
+use tb_core::capture::{CAPTURE_DEPTH, strip_ansi};
 use tb_core::delta;
 use tb_core::output::{emit, OutputCtx, SendResponse};
 use tb_core::pane;
 use tb_core::session::{self, GuardOutcome};
+use tb_core::submit::submit_pane;
 use tb_core::tmux;
 use tb_core::view;
 
 /// Lines of visible-screen scrollback captured for the pre-send snapshot.
 /// Matches `tb read`'s default window — enough to see a dialog/prompt.
 const BEFORE_LINES: u32 = 50;
+
+/// Delay between transmitting the literal text and the Enter that submits
+/// it (tranche F). Two back-to-back `tmux send-keys` calls with no gap
+/// between them read, to some TUIs' paste/burst detection, as one input
+/// event — an Enter that arrives inside that burst is treated as a pasted
+/// newline, not a submit keystroke. Verified live against the ratatui-based
+/// OpenAI Codex CLI: the identical send left text sitting unsubmitted when
+/// Enter followed immediately, but a bare Enter sent 3s later submitted it.
+/// 100ms is comfortably clear of that window (well above realistic
+/// burst-detection thresholds) while being imperceptible to a caller.
+/// `docs/superpowers/specs/2026-08-11-tb-submit-design.md` covers why a
+/// single combined `send-keys` invocation was rejected in favor of this gap.
+const ENTER_DELAY_MS: u64 = 100;
+
+/// Default settle timeout for the composed `submit` step, matching `tb
+/// submit`'s own CLI default. `send` has no `--timeout` flag of its own —
+/// exceeding this indicates a pane that never settles at all, worth
+/// surfacing as an error the same way `tb submit`/`tb watch` do.
+const SUBMIT_TIMEOUT_SECS: u64 = 60;
 
 #[allow(clippy::too_many_arguments)]
 pub fn run(
@@ -83,19 +103,46 @@ pub fn run(
         delta::compute(&baseline, &before).into_parts()
     };
 
-    if let Err(e) = view::advance(&pane_id, &view_name, stored.as_ref(), &before) {
-        tb_core::output::print_error(&e.to_string());
-    }
-
     if let Err(e) = tmux::send_keys(&pane_id, text, true) {
         tb_core::output::print_error(&e.to_string());
     }
 
-    if !no_enter {
-        if let Err(e) = tmux::send_enter(&pane_id) {
-            tb_core::output::print_error(&e.to_string());
-        }
+    // Capture again, now that the text is sitting in the pane, and advance
+    // the view to *this* screen rather than the pre-send one (tranche F) —
+    // this is the baseline `submit` needs to check whether `text` is still
+    // where it landed. Captured at `CAPTURE_DEPTH`, not `BEFORE_LINES`: it
+    // must match the depth `submit_pane`'s own settle-loop captures use, or
+    // the two screens' line indices would not refer to the same rows and
+    // the positional check would compare the wrong lines.
+    let after_send = match tmux::capture_pane(&pane_id, CAPTURE_DEPTH) {
+        Ok(c) => strip_ansi(&c),
+        Err(e) => tb_core::output::print_error(&e.to_string()),
+    };
+    if let Err(e) = view::advance(
+        &pane_id,
+        &view_name,
+        stored.as_ref(),
+        &after_send,
+        Some(text.to_string()),
+    ) {
+        tb_core::output::print_error(&e.to_string());
     }
+
+    // `--no-enter` stops here — nothing was transmitted to submit, so there
+    // is nothing yet to verify (spec: `send --no-enter` composition).
+    let submit_status = if no_enter {
+        None
+    } else {
+        std::thread::sleep(std::time::Duration::from_millis(ENTER_DELAY_MS));
+        match submit_pane(
+            &pane_id,
+            &view_name,
+            std::time::Duration::from_secs(SUBMIT_TIMEOUT_SECS),
+        ) {
+            Ok(outcome) => Some(outcome.status.as_str().to_string()),
+            Err(e) => tb_core::output::print_error(&e.to_string()),
+        }
+    };
 
     emit(
         &SendResponse {
@@ -105,6 +152,7 @@ pub fn run(
             view: view_name,
             delta: delta_label.to_string(),
             output,
+            submit_status,
             peer,
         },
         ctx,
