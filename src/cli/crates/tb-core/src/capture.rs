@@ -8,6 +8,14 @@ use similar::TextDiff;
 use std::path::Path;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
+/// Default `capture-pane` history depth for diff and stabilization paths.
+/// A judgement call, not a measured optimum: well beyond a typical screen
+/// height, while cutting the diff base substantially versus the prior
+/// hardcoded 500. Does not apply to `probe.rs` (calibration captures need
+/// to see the same region twice) or `find.rs` (its own, smaller, deliberately
+/// chosen search window).
+pub const CAPTURE_DEPTH: u32 = 200;
+
 /// Cap on `Handle::poll_samples`, matching `Stability`'s rolling window
 /// (see `stability.rs`'s `WINDOW`) — no point persisting more history than
 /// the predicate ever looks at.
@@ -87,7 +95,7 @@ fn run_sentinel(
             }
             let content = std::fs::read_to_string(&pipe_file).unwrap_or_default();
             if let Some(code) = sentinel::find_exit(&content, nonce) {
-                let after = strip_ansi(&tmux::capture_pane(pane, 500)?);
+                let after = strip_ansi(&tmux::capture_pane(pane, CAPTURE_DEPTH)?);
                 return Ok((Some(code), after));
             }
             std::thread::sleep(Duration::from_millis(50));
@@ -102,7 +110,7 @@ fn run_sentinel(
 
 /// Run a command synchronously: capture, send, stabilize, capture, diff.
 pub fn run_command(pane: &PaneId, cmd: &str, timeout: Duration) -> Result<RunResult> {
-    let before = strip_ansi(&tmux::capture_pane(pane, 500)?);
+    let before = strip_ansi(&tmux::capture_pane(pane, CAPTURE_DEPTH)?);
     let (kind, norm_cmd) = crate::pane_kind::detect_full(pane)?;
 
     let (after, exit_code) = match kind {
@@ -183,7 +191,7 @@ fn wait_for_stabilization(pane: &PaneId, timeout: Duration) -> Result<String> {
     let start = Instant::now();
     std::thread::sleep(Duration::from_millis(50));
     let mut stability = Stability::new();
-    let mut current = strip_ansi(&tmux::capture_pane(pane, 500)?);
+    let mut current = strip_ansi(&tmux::capture_pane(pane, CAPTURE_DEPTH)?);
     stability.push(&current);
 
     loop {
@@ -195,7 +203,7 @@ fn wait_for_stabilization(pane: &PaneId, timeout: Duration) -> Result<String> {
         }
 
         std::thread::sleep(Duration::from_millis(50));
-        current = strip_ansi(&tmux::capture_pane(pane, 500)?);
+        current = strip_ansi(&tmux::capture_pane(pane, CAPTURE_DEPTH)?);
         stability.push(&current);
 
         if stability.is_stable() {
@@ -247,7 +255,7 @@ fn await_integration(
             let _ = tmux::unset_pane_option(pane, &done_opt);
             let _ = tmux::unset_pane_option(pane, &exit_opt);
             let _ = tmux::unset_pane_option(pane, "@tb_pending");
-            let after = strip_ansi(&tmux::capture_pane(pane, 500)?);
+            let after = strip_ansi(&tmux::capture_pane(pane, CAPTURE_DEPTH)?);
             return Ok((code, after));
         }
         if start.elapsed() > timeout {
@@ -334,7 +342,7 @@ pub fn strip_ansi(s: &str) -> String {
 
 /// Start a command asynchronously. Returns a handle for tracking.
 pub fn start_command(pane: &PaneId, pane_name: Option<&str>, cmd: &str) -> Result<Handle> {
-    let before = strip_ansi(&tmux::capture_pane(pane, 500)?);
+    let before = strip_ansi(&tmux::capture_pane(pane, CAPTURE_DEPTH)?);
     let (kind, norm_cmd) = crate::pane_kind::detect_full(pane)?;
     let id = generate_seq_id();
     let server_pid = tmux::server_pid()?;
@@ -424,7 +432,7 @@ pub fn poll_handle(handle: &mut Handle) -> Result<()> {
         return Ok(());
     }
 
-    let current = strip_ansi(&tmux::capture_pane(&handle.pane_id, 500)?);
+    let current = strip_ansi(&tmux::capture_pane(&handle.pane_id, CAPTURE_DEPTH)?);
 
     match handle.capture_strategy {
         CaptureStrategy::Integration => {
@@ -531,7 +539,7 @@ pub fn await_handle(handle: &mut Handle, timeout: Duration) -> Result<()> {
                 }
                 let content = std::fs::read_to_string(&pipe).unwrap_or_default();
                 if let Some(code) = crate::sentinel::find_exit(&content, &nonce) {
-                    let after = strip_ansi(&tmux::capture_pane(&handle.pane_id, 500)?);
+                    let after = strip_ansi(&tmux::capture_pane(&handle.pane_id, CAPTURE_DEPTH)?);
                     let diff_raw = compute_diff(&handle.before_snapshot, &after);
                     handle.diff = Some(crate::sentinel::strip_sentinel(&diff_raw, &nonce));
                     handle.exit_code = Some(code);
@@ -584,7 +592,8 @@ pub fn cancel_handle(handle: &mut Handle) -> Result<()> {
             handle.diff = Some(compute_diff(&handle.before_snapshot, &after));
         }
         Err(_) => {
-            let after = strip_ansi(&tmux::capture_pane(&handle.pane_id, 500).unwrap_or_default());
+            let after =
+                strip_ansi(&tmux::capture_pane(&handle.pane_id, CAPTURE_DEPTH).unwrap_or_default());
             handle.diff = Some(compute_diff(&handle.before_snapshot, &after));
         }
     }

@@ -21,7 +21,7 @@ fn sample_stabilized(pane: &PaneId) -> bool {
         if i > 0 {
             std::thread::sleep(std::time::Duration::from_millis(50));
         }
-        match tb_core::tmux::capture_pane(pane, 500) {
+        match tb_core::tmux::capture_pane(pane, capture::CAPTURE_DEPTH) {
             Ok(raw) => stability.push(&capture::strip_ansi(&raw)),
             Err(_) => return false,
         }
