@@ -37,9 +37,10 @@ Field names below are the **level-0** (default) shape — see **Verbosity and ou
 | `tb start <name> "<cmd>"` | Fire a long command, return a handle immediately. |
 | `tb poll <handle>` | Check an async command: `status`, `stabilized`, `diff`, `exit_code`. |
 | `tb await <handle> [--timeout N]` | Block until an async command completes; returns `diff` + `exit_code`. |
+| `tb watch <name> [--until <regex>] [--idle <ms>]` | Block until the pane's *screen* satisfies a predicate — `--until` matches a regex and reports the matched line, `--idle` returns once the screen has gone quiet; neither given defaults to `--idle 500`; `--timeout` defaults to 60s. Returns a delta like `read` (see **Screen deltas** below). **`await` blocks on a handle, `watch` blocks on a pane** — different object, pick by what you're waiting for. Guarded on agent panes like `send`/`read`/`run`/`start`. |
 | `tb cancel <handle>` | Interrupt an async command (sends C-c). |
-| `tb send <name> "<text>"` | Send literal text, no command-capture. Returns `status` only at level 0 — add `-v` to also get the pre-send screen (the ANSI-stripped pane snapshot captured *immediately before* the text was sent, useful for confirming the pane wasn't showing an unexpected dialog). |
-| `tb read <name> [--lines N]` | Read current pane contents on demand — the content itself, nothing wrapped around it. `tb run` returns command output already; `tb send` doesn't return the post-send screen — reach for `read` when you need the *current* screen after interaction. |
+| `tb send <name> "<text>"` | Send literal text, no command-capture. Level 0 returns `status`, `view`, `delta` (see **Screen deltas** below) — add `-v` to also get the pre-send screen (the ANSI-stripped pane snapshot captured *immediately before* the text was sent, useful for confirming the pane wasn't showing an unexpected dialog). |
+| `tb read <name> [--lines N] [--as <view>]` | Read current pane contents — the full screen on a fresh view, the delta since it once you thread `--as` (see **Screen deltas** below). `tb run` returns command output already; `tb send` doesn't return the post-send screen — reach for `read` when you need the *current* screen after interacting. |
 | `tb signal <name> <key>` | Send a signal key: `C-c`, `Escape`, `C-d` (only on explicit user request). |
 | `tb init [--zsh\|--bash\|--fish]` | Print shell integration to source. Enables invisible exit-code capture for a local shell (command sent verbatim, no marker in history). |
 | `tb vault store/capture/send/list/purge` | Secret handling — see Secrets below. |
@@ -63,6 +64,16 @@ Field names below are the **level-0** (default) shape — see **Verbosity and ou
 
 Reach for `--format json` whenever you need to parse a field programmatically rather than eyeball it — level 0 in text is meant for you to read directly, not to `jq`.
 
+## Screen deltas: `--as` and `tb watch`
+
+`read`, `send`, and `watch` accept `--as <view>` — a name for tb's memory of the last screen it showed *this caller* for *this pane*. Pass a name you've used before and you get the delta since then (`delta=none|append|diff` plus `output`); omit it and tb mints one, returning `view=<name>` in the response for you to thread into the next call. `--full` (on `read`/`send`) returns the whole screen and resets the named view.
+
+**Thread the name or get nothing.** A caller that drops the returned `view` — never passing `--as` again — gets a full screen (or a fresh `delta=none`) every single call, the same cost as before this existed. The mechanism itself is safe under concurrency: two agents driving the same pane hold separate views, and neither steals the other's baseline. Getting the savings is purely a matter of carrying the name forward — tb can't enforce that part.
+
+Measured on a real pane: first `tb read` 7,782 bytes; a second `tb read` against the same view with the screen unchanged, 40 bytes (`delta=none`). A ten-call poll loop drops from roughly 78 KB to 8 KB. Don't expect `delta=append` often against a live terminal, though — a real capture ends on the cursor row, which is itself mutating, so most genuine changes come back as `diff` rather than `append`. `diff` is still far smaller than a whole screen, and `delta=none` — the common case when polling a settled pane — is where most of the saving actually comes from.
+
+**`send` is deliberately asymmetric with `read`/`watch`.** A first `send` on a fresh view returns `delta=none` and an *empty* body — it captures the pre-send screen as the new baseline but does not print it, because `send` is not a read command and dumping a screen on every send defeats the point. `read` and `watch` on a fresh view return the full screen instead, since content is what they're for. Want the pre-send screen anyway? `-v` still returns it.
+
 ## Keeping results out of context: `--report`
 
 Any command accepts `--report`. With it, tb writes the full response (every field, regardless of the verbosity level you asked for) to a `$TMPDIR/tb-reports/*.json` file, and the inline output stays exactly the shape your `--format`/verbosity would otherwise produce, plus one added `report` field with the file path. Read or Grep that file for the bulky parts (`diff`, `before`, `after`, `output`, `panes`, `matches`) and for pane detail (`title`, `host`, `cmd`, `ns`, `locked`, `id`, `kind`) that inline output only carries at `-vvv`.
@@ -76,10 +87,10 @@ Reports older than 1 hour are swept automatically.
 ## Core rules
 
 1. **`tb status` before first interaction** with any pane — know the host, cwd, and `kind`.
-2. **A pane with a `peer` is addressed with `SendMessage`, not `send`/`read`/`run`/`start`.** `tb status`/`tb list` report `kind: agent` and a `peer` name for a pane running another Claude Code session — reach it over cross-session messaging, not by driving or scraping its screen. Those four commands refuse on such a pane and name the peer in the error. See **Agent panes** below for `--force`, setup, and this detection's limits.
-3. **Pick the command for the pane kind.** `agent` → `SendMessage`, never `tb`. `shell`/`ssh` → `tb run`. `repl`/`tui` → `tb send`/`tb read`. `tb status` tells you the kind.
+2. **A pane with a `peer` is addressed with `SendMessage`, not `send`/`read`/`run`/`start`/`watch`.** `tb status`/`tb list` report `kind: agent` and a `peer` name for a pane running another Claude Code session — reach it over cross-session messaging, not by driving or scraping its screen. Those five commands refuse on such a pane and name the peer in the error. See **Agent panes** below for `--force`, setup, and this detection's limits.
+3. **Pick the command for the pane kind.** `agent` → `SendMessage`, never `tb`. `shell`/`ssh` → `tb run`. `repl`/`tui` → `tb send`/`tb read`/`tb watch`. `tb status` tells you the kind.
 4. **Never inject your own markers.** Do not append `; echo $?`, `echo __DONE__`, or similar — `tb run` returns `exit_code` directly.
-5. **Never `sleep` to wait.** `tb run` blocks until done; `tb start`/`tb await` handle long commands. (A hook blocks `sleep` between tb calls.)
+5. **Never `sleep` to wait.** `tb run` blocks until a shell command finishes; `tb start`/`tb await` handle long ones; `tb watch` blocks on a pane's *screen* reaching a state — reach for it on a REPL/TUI, where there's no command or exit code to wait on. (A hook blocks `sleep` between tb calls.)
 6. **Never drive raw `tmux`** (`tmux send-keys`, `tmux list-panes`). Raw pane titles are unreliable; use `tb`. (A hook blocks raw `tmux`.)
 7. **Prefer `--report` over piping/redirecting tb.** Don't reach for `tb … | grep/jq` or `tb … > file`: a wrong filter loses the output and forces re-running the command **in a live pane** (side effects!). Use `--report`, then Read/Grep the report file. (Capturing an async handle — `HANDLE=$(tb start … "<cmd>")` — is fine; it's piping a command's *output* that's the trap.)
 8. **Never send `exit`/`logout`/`C-d`** unless the user explicitly asks.
@@ -88,11 +99,11 @@ Reports older than 1 hour are swept automatically.
 
 ## Agent panes
 
-`tb status`/`tb list` classify a pane `agent`, above every other kind, when it resolves to a live Claude Code session in the session registry — `peer` is the name to `SendMessage`. `send`/`read`/`run`/`start` refuse on it (core rule 2); `signal`/`status`/`list`/`mark`/`unmark`/`clear`/`prune` never check for a peer at all.
+`tb status`/`tb list` classify a pane `agent`, above every other kind, when it resolves to a live Claude Code session in the session registry — `peer` is the name to `SendMessage`. `send`/`read`/`run`/`start`/`watch` refuse on it (core rule 2); `signal`/`status`/`list`/`mark`/`unmark`/`clear`/`prune` never check for a peer at all. `watch` is guarded for the same reason as the others — watching a screen is exactly what an agent pane should route through `SendMessage` for instead.
 
-**`--force`'s second meaning.** The global `--force` flag already means "operate on an unregistered pane"; on `send`/`read`/`run`/`start` it additionally bypasses the agent-pane refusal, driving the pane's screen directly instead of messaging it:
+**`--force`'s second meaning.** The global `--force` flag already means "operate on an unregistered pane"; on `send`/`read`/`run`/`start`/`watch` it additionally bypasses the agent-pane refusal, driving the pane's screen directly instead of messaging it:
 
-- It gates only `send`/`read`/`run`/`start`. `tb signal` is **never** gated, forced or not — sending `C-c`/`Escape` to a stuck agent is legitimate and has no messaging equivalent.
+- It gates only `send`/`read`/`run`/`start`/`watch`. `tb signal` is **never** gated, forced or not — sending `C-c`/`Escape` to a stuck agent is legitimate and has no messaging equivalent.
 - A forced `tb start` in **text** format still prints only the bare handle — it does NOT show `peer`, even though the send it performs succeeded on an agent pane. That asymmetry is deliberate: `HANDLE=$(tb start …)` breaks on any second line. Pass `--format json` if you need `peer` on a forced `start`.
 - Legitimate reasons to force: driving the target session's own TUI menus, or answering a dialog `SendMessage` can't reach.
 
@@ -106,7 +117,8 @@ Reports older than 1 hour are swept automatically.
 
 - **Short command:** `tb run <name> "<cmd>"` — blocks, returns `exit_code` + `diff`.
 - **Long command (builds, upgrades):** `tb start <name> "<cmd>"` returns a handle; you'll be notified when work completes; then `tb await <handle>` (or `tb poll <handle>` to check progress).
-- **Do NOT** use `tb run … --timeout` with the Bash tool's `run_in_background` to "wait" — that returns instantly and fires completion at the wrong time. Use `tb start`/`tb await`.
+- **Pane with no command/exit-code to wait on (REPL, TUI):** `tb watch <name> --until <regex>` or `--idle <ms>` — blocks until the *screen* reaches the state you're after, replacing a `tb read` polling loop.
+- **Do NOT** use `tb run … --timeout` with the Bash tool's `run_in_background` to "wait" — that returns instantly and fires completion at the wrong time. Use `tb start`/`tb await`/`tb watch`.
 
 ## Sync vs async: pick by whether you must wait on something external
 
