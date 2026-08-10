@@ -1,6 +1,6 @@
 {
   "name": "claude-tmux-bridge",
-  "version": "5.2.0",
+  "version": "5.3.0",
   "description": "Work alongside users in their tmux sessions — shared workspace for SSH, REPLs, builds, and interactive terminals",
   "author": {
     "name": "navistau"

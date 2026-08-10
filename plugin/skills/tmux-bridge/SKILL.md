@@ -86,7 +86,7 @@ Measured on a real pane: first `tb read` 7,782 bytes; a second `tb read` against
 
 ## Keeping results out of context: `--report`
 
-Any command accepts `--report`. With it, tb writes the full response (every field, regardless of the verbosity level you asked for) to a `$TMPDIR/tb-reports/*.json` file, and the inline output stays exactly the shape your `--format`/verbosity would otherwise produce, plus one added `report` field with the file path. Read or Grep that file for the bulky parts (`diff`, `before`, `after`, `output`, `panes`, `matches`) and for pane detail (`title`, `host`, `cmd`, `ns`, `locked`, `id`, `kind`) that inline output only carries at `-vvv`.
+Any command accepts `--report`. With it, tb writes the full response (every field, regardless of the verbosity level you asked for) to a `$TMPDIR/tb-reports/*.json` file, and the inline output stays exactly the shape your `--format`/verbosity would otherwise produce, plus two added fields: `report` (the file path) and `tokens_est` (an approximate token count for the spilled payload — Claude's tokenizer isn't public, so treat it as a rough budget signal, not an exact cost). Read or Grep that file for the bulky parts (`diff`, `before`, `after`, `output`, `panes`, `matches`) and for pane detail (`title`, `host`, `cmd`, `ns`, `locked`, `id`, `kind`) that inline output only carries at `-vvv`.
 
 `--report` combined with `--format csv` is rejected — CSV has no field to carry the path. `tb start` in text format is exempt from even the `report` line: it stays a bare handle, because a second line would break `HANDLE=$(tb start …)`.
 

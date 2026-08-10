@@ -15,6 +15,7 @@ pub mod session;
 pub mod stability;
 pub mod submit;
 pub mod tmux;
+pub mod tokens;
 pub mod vault;
 pub mod view;
 
