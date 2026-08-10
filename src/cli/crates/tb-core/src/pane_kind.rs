@@ -207,6 +207,8 @@ mod tests {
             session_id: "sid-1".to_string(),
             kind: "interactive".to_string(),
             cwd: "/home/u".to_string(),
+            waiting_for: None,
+            status_updated_at: None,
         }
     }
 
