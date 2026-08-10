@@ -224,23 +224,71 @@ fn extend_pane_metadata(scalars: &mut Vec<(&'static str, Scalar)>, pane: &PaneIn
     );
 }
 
-/// Appends `peer`/`peer_status` at level 0, plus `session_id`/`peer_cwd` at
-/// level >= 1, when `peer` is `Some` — spec §3's fields for a pane with a
-/// resolved Claude session. Every pane-targeting response that can carry a
-/// peer (`StatusResponse` unconditionally; `Send`/`Read`/`Run`/
-/// `StartResponse` only when `--force` bypassed the guard, per
-/// `session::guard_agent_pane`'s `Forced` case) calls this rather than
-/// hand-rolling the same four pushes, so the four field names and the
-/// level-0/level-1 split can't drift between call sites. A `None` peer adds
-/// nothing at any level — unforced commands on non-agent panes carry
-/// neither field, per spec §3.
+/// Seconds elapsed between `status_updated_at` (a registry `statusUpdatedAt`
+/// epoch-millis timestamp) and `now_millis`, both caller-supplied so this is
+/// unit-testable without depending on the real clock (tranche E). `None`
+/// when `status_updated_at` is absent, or when `now_millis` doesn't postdate
+/// it (clock skew, or a fixture using an already-past fake "now") — a
+/// negative duration isn't a meaningful "seconds blocked", so this degrades
+/// to absent rather than emitting a negative number.
+fn peer_in_state_secs_at(status_updated_at: Option<u64>, now_millis: u64) -> Option<i64> {
+    let updated_at = status_updated_at?;
+    now_millis
+        .checked_sub(updated_at)
+        .map(|elapsed_ms| (elapsed_ms / 1000) as i64)
+}
+
+/// `peer_in_state_secs_at` against the real wall clock — what every
+/// production call site uses; tests call `peer_in_state_secs_at` directly
+/// with a fixed `now_millis` instead.
+fn peer_in_state_secs(status_updated_at: Option<u64>) -> Option<i64> {
+    let now_millis = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_millis() as u64)
+        .unwrap_or(0);
+    peer_in_state_secs_at(status_updated_at, now_millis)
+}
+
+/// Appends `peer`/`peer_status`/`peer_waiting_for`/`peer_in_state_secs` at
+/// level 0, plus `session_id`/`peer_cwd`/`peer_transcript` at level >= 1,
+/// when `peer` is `Some` — spec §3's fields for a pane with a resolved
+/// Claude session, extended by tranche E's heartbeat fields. Every
+/// pane-targeting response that can carry a peer (`StatusResponse`
+/// unconditionally; `Send`/`Read`/`Run`/`StartResponse` only when `--force`
+/// bypassed the guard, per `session::guard_agent_pane`'s `Forced` case)
+/// calls this rather than hand-rolling the same pushes, so the field names
+/// and the level split can't drift between call sites. A `None` peer adds
+/// nothing at any level — unforced commands on non-agent panes carry none of
+/// these fields, per spec §3.
+///
+/// `peer_waiting_for` and `peer_in_state_secs` are omitted (not rendered as
+/// `Scalar::Null`) when their registry source is absent — unlike
+/// `peer_status`'s `opt_cell`, which always keeps the key present as
+/// nullable. There is no table-row-shape reason to keep them around here:
+/// these are scalars on a single-response struct, so "the registry didn't
+/// report this" and "there is nothing to report" collapse to the same
+/// "omit the key" choice `WatchResponse.matched` already makes.
+/// `peer_transcript` is likewise omitted, not nulled, when no transcript
+/// file is found.
 fn extend_peer(scalars: &mut Vec<(&'static str, Scalar)>, peer: &Option<Session>, level: u8) {
     let Some(peer) = peer else { return };
     scalars.push(("peer", Scalar::Str(peer.name.clone())));
     scalars.push(("peer_status", opt_cell(&peer.status)));
+    if let Some(waiting_for) = &peer.waiting_for {
+        scalars.push(("peer_waiting_for", Scalar::Str(waiting_for.clone())));
+    }
+    if let Some(secs) = peer_in_state_secs(peer.status_updated_at) {
+        scalars.push(("peer_in_state_secs", Scalar::Int(secs)));
+    }
     if level >= 1 {
         scalars.push(("session_id", Scalar::Str(peer.session_id.clone())));
         scalars.push(("peer_cwd", Scalar::Str(peer.cwd.clone())));
+        if let Some(transcript) = crate::session::resolve_transcript(&peer.session_id) {
+            scalars.push((
+                "peer_transcript",
+                Scalar::Str(transcript.to_string_lossy().into_owned()),
+            ));
+        }
     }
 }
 
@@ -1418,9 +1466,15 @@ struct AgentGuardErrorResponse {
     peer: String,
     peer_status: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    peer_waiting_for: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    peer_in_state_secs: Option<i64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     session_id: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     peer_cwd: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    peer_transcript: Option<String>,
 }
 
 /// Builds the pretty-printed JSON body for the agent-pane guard's error.
@@ -1432,8 +1486,14 @@ fn agent_guard_error_json(error: &str, session: &Session, level: u8) -> String {
         error: error.to_string(),
         peer: session.name.clone(),
         peer_status: session.status.clone(),
+        peer_waiting_for: session.waiting_for.clone(),
+        peer_in_state_secs: peer_in_state_secs(session.status_updated_at),
         session_id: (level >= 1).then(|| session.session_id.clone()),
         peer_cwd: (level >= 1).then(|| session.cwd.clone()),
+        peer_transcript: (level >= 1)
+            .then(|| crate::session::resolve_transcript(&session.session_id))
+            .flatten()
+            .map(|p| p.to_string_lossy().into_owned()),
     };
     serde_json::to_string_pretty(&body).unwrap()
 }
@@ -2750,6 +2810,8 @@ mod tests {
             session_id: "sid-42".to_string(),
             kind: "interactive".to_string(),
             cwd: "/home/u/agent-work".to_string(),
+            waiting_for: None,
+            status_updated_at: None,
         }
     }
 
@@ -2922,5 +2984,97 @@ mod tests {
         let json = agent_guard_error_json("guarded", &session, 0);
         let value: serde_json::Value = serde_json::from_str(&json).unwrap();
         assert!(value.get("peer_status").is_some_and(|v| v.is_null()));
+    }
+
+    // --- peer heartbeat fields: peer_waiting_for / peer_in_state_secs (tranche E) ---
+
+    #[test]
+    fn peer_in_state_secs_at_computes_elapsed_seconds() {
+        // 91_000 ms elapsed = 91 seconds.
+        assert_eq!(peer_in_state_secs_at(Some(1_000_000), 1_091_000), Some(91));
+    }
+
+    #[test]
+    fn peer_in_state_secs_at_none_when_source_absent() {
+        assert_eq!(peer_in_state_secs_at(None, 1_091_000), None);
+    }
+
+    #[test]
+    fn peer_in_state_secs_at_none_when_now_precedes_timestamp() {
+        // Clock skew / stale fixture "now" — must degrade to None, not a
+        // negative or wrapped-around number.
+        assert_eq!(peer_in_state_secs_at(Some(1_000_000), 500_000), None);
+    }
+
+    #[test]
+    fn status_reports_peer_waiting_for_and_in_state_secs_at_level0() {
+        let mut peer = sample_peer();
+        peer.waiting_for = Some("permission prompt".to_string());
+        peer.status_updated_at = Some(1_000_000);
+        let mut resp = sample_status(None, &[], false);
+        resp.peer = Some(peer);
+        let json = crate::render::json_out::json_out(&resp, 0);
+        let value: serde_json::Value = serde_json::from_str(&json).unwrap();
+        assert_eq!(value["peer_waiting_for"], "permission prompt");
+        assert!(
+            value["peer_in_state_secs"].is_number(),
+            "peer_in_state_secs must be a JSON number, not a string: {value}"
+        );
+    }
+
+    #[test]
+    fn status_omits_peer_waiting_for_and_in_state_secs_when_absent() {
+        // sample_peer() carries no waiting_for/status_updated_at by default.
+        let mut resp = sample_status(None, &[], false);
+        resp.peer = Some(sample_peer());
+        let json = crate::render::json_out::json_out(&resp, 0);
+        let value: serde_json::Value = serde_json::from_str(&json).unwrap();
+        assert!(
+            value.get("peer_waiting_for").is_none(),
+            "no waiting_for on the session: {value}"
+        );
+        assert!(
+            value.get("peer_in_state_secs").is_none(),
+            "no status_updated_at on the session: {value}"
+        );
+    }
+
+    #[test]
+    fn agent_guard_error_json_carries_waiting_for_and_in_state_secs() {
+        let mut session = sample_peer();
+        session.waiting_for = Some("permission prompt".to_string());
+        session.status_updated_at = Some(1_000_000);
+        let json = agent_guard_error_json("guarded", &session, 0);
+        let value: serde_json::Value = serde_json::from_str(&json).unwrap();
+        assert_eq!(value["peer_waiting_for"], "permission prompt");
+        assert!(value["peer_in_state_secs"].is_number());
+    }
+
+    // --- peer_transcript (tranche E, level 1) ---
+
+    #[test]
+    fn status_omits_peer_transcript_at_level0() {
+        let mut resp = sample_status(None, &[], false);
+        resp.peer = Some(sample_peer());
+        let json = crate::render::json_out::json_out(&resp, 0);
+        let value: serde_json::Value = serde_json::from_str(&json).unwrap();
+        assert!(
+            value.get("peer_transcript").is_none(),
+            "peer_transcript is level >= 1: {value}"
+        );
+    }
+
+    #[test]
+    fn status_omits_peer_transcript_at_level1_when_not_found() {
+        // sample_peer()'s session_id ("sid-42") has no matching transcript
+        // anywhere on the real filesystem tests run against.
+        let mut resp = sample_status(None, &[], false);
+        resp.peer = Some(sample_peer());
+        let json = crate::render::json_out::json_out(&resp, 1);
+        let value: serde_json::Value = serde_json::from_str(&json).unwrap();
+        assert!(
+            value.get("peer_transcript").is_none(),
+            "no transcript file exists for this fixture session_id: {value}"
+        );
     }
 }

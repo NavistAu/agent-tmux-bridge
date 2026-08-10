@@ -42,14 +42,22 @@ pub struct Session {
     pub session_id: String,
     pub kind: String,
     pub cwd: String,
+    /// What the session is blocked on, e.g. `"permission prompt"` — an open
+    /// string, not a closed enum (tranche E). `None` when the registry
+    /// field is absent or `null`; degrades silently like every other
+    /// optional field here rather than treating an unrecognised value as
+    /// invalid.
+    pub waiting_for: Option<String>,
+    /// Epoch milliseconds when `status` last changed, per the registry's
+    /// `statusUpdatedAt` (tranche E). `None` when absent or `null`.
+    pub status_updated_at: Option<u64>,
 }
 
 /// Registry entry as Claude Code writes it. Only the fields tb needs are
 /// deserialized; live entries also carry `pid`, `startedAt`, `procStart`,
-/// `version`, `peerProtocol`, `entrypoint`, `nameSource`, `updatedAt`,
-/// `statusUpdatedAt`, and sometimes `waitingFor` — none of that is
-/// declared here, so it is silently ignored rather than tracked (no
-/// `deny_unknown_fields`).
+/// `version`, `peerProtocol`, `entrypoint`, `nameSource`, and `updatedAt` —
+/// none of that is declared here, so it is silently ignored rather than
+/// tracked (no `deny_unknown_fields`).
 #[derive(Debug, Clone, Deserialize)]
 struct RegistryEntry {
     name: Option<String>,
@@ -68,6 +76,18 @@ struct RegistryEntry {
     /// reachability rather than the entry's mere presence.
     #[serde(rename = "messagingSocketPath")]
     messaging_socket_path: Option<String>,
+    /// What the session is blocked on (tranche E). Open string, may be
+    /// absent from the JSON entirely (schema has already drifted once under
+    /// this project — see the module docs) as well as explicitly `null`.
+    /// `Option<T>` fields deserialize to `None` when the key is missing
+    /// without needing `#[serde(default)]` — same as every other optional
+    /// field on this struct.
+    #[serde(rename = "waitingFor")]
+    waiting_for: Option<String>,
+    /// Epoch millis of the last `status` change (tranche E). Same
+    /// absent-or-null tolerance as `waitingFor`.
+    #[serde(rename = "statusUpdatedAt")]
+    status_updated_at: Option<u64>,
 }
 
 /// `$CLAUDE_CONFIG_DIR` when set and non-empty, `~/.claude` otherwise.
@@ -203,6 +223,8 @@ fn resolve_in_dir_with_socket_check(
             session_id: entry.session_id.clone().unwrap_or_default(),
             kind: entry.kind.clone().unwrap_or_default(),
             cwd: entry.cwd.clone().unwrap_or_default(),
+            waiting_for: entry.waiting_for.clone(),
+            status_updated_at: entry.status_updated_at,
         });
     }
     None
@@ -231,6 +253,43 @@ pub fn resolve_peer(pane: &PaneId) -> Option<Session> {
     }
     let sessions_dir = config_dir().join("sessions");
     resolve_in_dir(pane, &sessions_dir)
+}
+
+/// Locate a session's full JSONL transcript (tranche E).
+///
+/// Claude Code writes each session's transcript to
+/// `<config_dir>/projects/<cwd-slug>/<sessionId>.jsonl`. The `<cwd-slug>`
+/// mangling is lossy and undocumented (both `/` and `.` become `-`, so e.g.
+/// `/home/alice/ws/example.proj` and `/home/alice/ws/example-proj` would
+/// mangle to the same slug) — it cannot be reliably computed backwards from
+/// `cwd`. Instead this scans `<config_dir>/projects/*/` for a file named
+/// `<session_id>.jsonl`; since `session_id` is a UUID, one directory scan is
+/// enough to find it unambiguously.
+///
+/// Returns `None` — never an error — when `config_dir()/projects` is
+/// missing, unreadable, or contains no matching file, consistent with every
+/// other degrade-silently rule in this module.
+pub fn resolve_transcript(session_id: &str) -> Option<PathBuf> {
+    resolve_transcript_in(session_id, &config_dir().join("projects"))
+}
+
+/// Core of `resolve_transcript`, with the projects directory taken as a
+/// parameter so it is unit-testable against a fixture directory without
+/// touching `$CLAUDE_CONFIG_DIR`.
+fn resolve_transcript_in(session_id: &str, projects_dir: &Path) -> Option<PathBuf> {
+    let filename = format!("{session_id}.jsonl");
+    let read_dir = std::fs::read_dir(projects_dir).ok()?;
+    for dir_entry in read_dir.flatten() {
+        let path = dir_entry.path();
+        if !path.is_dir() {
+            continue;
+        }
+        let candidate = path.join(&filename);
+        if candidate.is_file() {
+            return Some(candidate);
+        }
+    }
+    None
 }
 
 /// Outcome of `guard_agent_pane` when it does not refuse: either no peer was
@@ -423,6 +482,101 @@ mod tests {
         );
         let session = resolve_in_dir(&pane("%7"), &dir).expect("sibling should still resolve");
         assert_eq!(session.name, "sibling");
+    }
+
+    // --- waitingFor / statusUpdatedAt (tranche E) ---
+
+    #[test]
+    fn waiting_for_and_status_updated_at_resolve_when_present() {
+        let dir = unique_dir("heartbeat-present");
+        let sock = bind_test_socket();
+        write_entry(
+            &dir,
+            "1.json",
+            &format!(
+                r#"{{"name":"example-proj-9a","sessionId":"sid","status":"waiting","waitingFor":"permission prompt","statusUpdatedAt":1234567890000,"tmux":"main:@1.%300","messagingSocketPath":"{sock}"}}"#
+            ),
+        );
+        let session = resolve_in_dir(&pane("%300"), &dir).unwrap();
+        assert_eq!(session.waiting_for.as_deref(), Some("permission prompt"));
+        assert_eq!(session.status_updated_at, Some(1234567890000));
+    }
+
+    #[test]
+    fn waiting_for_and_status_updated_at_absent_resolve_to_none() {
+        let dir = unique_dir("heartbeat-absent");
+        let sock = bind_test_socket();
+        write_entry(
+            &dir,
+            "1.json",
+            &format!(
+                r#"{{"name":"n","sessionId":"sid","tmux":"main:@1.%301","messagingSocketPath":"{sock}"}}"#
+            ),
+        );
+        let session = resolve_in_dir(&pane("%301"), &dir).unwrap();
+        assert_eq!(session.waiting_for, None);
+        assert_eq!(session.status_updated_at, None);
+    }
+
+    #[test]
+    fn waiting_for_and_status_updated_at_null_resolve_to_none() {
+        let dir = unique_dir("heartbeat-null");
+        let sock = bind_test_socket();
+        write_entry(
+            &dir,
+            "1.json",
+            &format!(
+                r#"{{"name":"n","sessionId":"sid","waitingFor":null,"statusUpdatedAt":null,"tmux":"main:@1.%302","messagingSocketPath":"{sock}"}}"#
+            ),
+        );
+        let session = resolve_in_dir(&pane("%302"), &dir).unwrap();
+        assert_eq!(session.waiting_for, None);
+        assert_eq!(session.status_updated_at, None);
+    }
+
+    #[test]
+    fn unrecognised_waiting_for_still_resolves_verbatim() {
+        let dir = unique_dir("heartbeat-unknown");
+        let sock = bind_test_socket();
+        write_entry(
+            &dir,
+            "1.json",
+            &format!(
+                r#"{{"name":"n","sessionId":"sid","waitingFor":"some-new-blocker","tmux":"main:@1.%303","messagingSocketPath":"{sock}"}}"#
+            ),
+        );
+        let session = resolve_in_dir(&pane("%303"), &dir).unwrap();
+        assert_eq!(session.waiting_for.as_deref(), Some("some-new-blocker"));
+    }
+
+    // --- resolve_transcript_in (tranche E) ---
+
+    #[test]
+    fn resolve_transcript_finds_fixture_nested_under_a_project_dir() {
+        let dir = unique_dir("transcript-found");
+        let project_dir = dir.join("-home-alice-ws-example-proj");
+        std::fs::create_dir_all(&project_dir).unwrap();
+        let transcript_path = project_dir.join("11111111-2222-3333-4444-555555555555.jsonl");
+        std::fs::write(&transcript_path, "{}\n").unwrap();
+
+        let found = resolve_transcript_in("11111111-2222-3333-4444-555555555555", &dir).unwrap();
+        assert_eq!(found, transcript_path);
+    }
+
+    #[test]
+    fn resolve_transcript_returns_none_when_absent() {
+        let dir = unique_dir("transcript-absent");
+        let project_dir = dir.join("-home-alice-ws-example-proj");
+        std::fs::create_dir_all(&project_dir).unwrap();
+        std::fs::write(project_dir.join("other-session.jsonl"), "{}\n").unwrap();
+
+        assert!(resolve_transcript_in("11111111-2222-3333-4444-555555555555", &dir).is_none());
+    }
+
+    #[test]
+    fn resolve_transcript_returns_none_for_missing_projects_dir() {
+        let dir = unique_dir("transcript-missing-dir"); // never created
+        assert!(resolve_transcript_in("any-session-id", &dir).is_none());
     }
 
     #[test]
