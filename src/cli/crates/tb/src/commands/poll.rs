@@ -1,6 +1,33 @@
 use tb_core::capture;
 use tb_core::handle::Handle;
 use tb_core::output::{emit, OutputCtx, PollResponse};
+use tb_core::pane_id::PaneId;
+use tb_core::stability::Stability;
+
+/// Samples taken to judge live stabilization, 50ms apart — matches
+/// `Stability`'s rolling window so a spinner/counter line has enough
+/// transitions within this one poll call to be classified volatile and
+/// excluded, rather than a plain two-sample equality check that an animated
+/// pane can never satisfy (see stability.rs).
+const STABILITY_SAMPLES: u32 = 5;
+
+/// Self-contained stabilization check: samples the pane `STABILITY_SAMPLES`
+/// times, independent of `poll_handle`'s own bookkeeping, so it produces a
+/// meaningful answer for every capture strategy (`poll_handle` only
+/// accumulates cross-call history for the `Diff` strategy).
+fn sample_stabilized(pane: &PaneId) -> bool {
+    let mut stability = Stability::new();
+    for i in 0..STABILITY_SAMPLES {
+        if i > 0 {
+            std::thread::sleep(std::time::Duration::from_millis(50));
+        }
+        match tb_core::tmux::capture_pane(pane, capture::CAPTURE_DEPTH) {
+            Ok(raw) => stability.push(&capture::strip_ansi(&raw)),
+            Err(_) => return false,
+        }
+    }
+    stability.is_stable()
+}
 
 pub fn run(handle_id: &str, ctx: &OutputCtx) {
     let mut handle = match Handle::load(handle_id) {
@@ -12,18 +39,8 @@ pub fn run(handle_id: &str, ctx: &OutputCtx) {
         tb_core::output::print_error(&e.to_string());
     }
 
-    // Detect stabilization: capture pane twice 50ms apart, compare
     let stabilized = if handle.status == "running" {
-        match (
-            tb_core::tmux::capture_pane(&handle.pane_id, 500),
-            {
-                std::thread::sleep(std::time::Duration::from_millis(50));
-                tb_core::tmux::capture_pane(&handle.pane_id, 500)
-            },
-        ) {
-            (Ok(a), Ok(b)) => a == b,
-            _ => false,
-        }
+        sample_stabilized(&handle.pane_id)
     } else {
         true
     };

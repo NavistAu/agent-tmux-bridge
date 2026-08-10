@@ -108,6 +108,14 @@ enum Commands {
         /// Number of scrollback lines to capture
         #[arg(long, short = 'n', default_value = "50")]
         lines: u32,
+
+        /// Named view to delta against; minted and returned if omitted
+        #[arg(long = "as")]
+        as_name: Option<String>,
+
+        /// Return the whole screen and reset the named view
+        #[arg(long)]
+        full: bool,
     },
 
     /// Search pane content for a pattern
@@ -133,6 +141,14 @@ enum Commands {
         /// Don't send Enter after text
         #[arg(long)]
         no_enter: bool,
+
+        /// Named view to delta against; minted and returned if omitted
+        #[arg(long = "as")]
+        as_name: Option<String>,
+
+        /// Return the whole screen and reset the named view
+        #[arg(long)]
+        full: bool,
     },
 
     /// Send a signal key (C-c, C-d, Escape, etc.)
@@ -234,6 +250,31 @@ enum Commands {
         timeout: u64,
     },
 
+    /// Block until a pane's screen matches a predicate (await a handle,
+    /// watch a pane — see `tb await` for the former)
+    Watch {
+        /// Pane codeword (or raw ID with --force)
+        target: String,
+
+        /// Regex to match against the captured screen; returns once a line
+        /// matches
+        #[arg(long)]
+        until: Option<String>,
+
+        /// Return once the screen has been stable for this many
+        /// milliseconds (spinner/clock lines are tolerated)
+        #[arg(long)]
+        idle: Option<u64>,
+
+        /// Timeout in seconds
+        #[arg(long, default_value = "60")]
+        timeout: u64,
+
+        /// Named view to delta against; minted and returned if omitted
+        #[arg(long = "as")]
+        as_name: Option<String>,
+    },
+
     /// Print shell integration to source (enables invisible exit-code capture)
     Init {
         #[arg(long)] zsh: bool,
@@ -297,10 +338,10 @@ fn main() {
             let ctx = output_ctx(cli.format, cli.plain, cli.v, cli.verbose, cli.report, true);
             commands::list::run(all, &ctx, cli.ns.as_deref(), cli.all_ns)
         }
-        Commands::Read { target, lines } => {
+        Commands::Read { target, lines, as_name, full } => {
             let target = resolve_target_or_current(target.as_deref());
             let ctx = output_ctx(cli.format, cli.plain, cli.v, cli.verbose, cli.report, false);
-            commands::read::run(&target, lines, cli.force, &ctx)
+            commands::read::run(&target, lines, as_name.as_deref(), full, cli.force, &ctx)
         }
         Commands::Find { pattern } => {
             let ctx = output_ctx(cli.format, cli.plain, cli.v, cli.verbose, cli.report, true);
@@ -315,9 +356,11 @@ fn main() {
             target,
             text,
             no_enter,
+            as_name,
+            full,
         } => {
             let ctx = output_ctx(cli.format, cli.plain, cli.v, cli.verbose, cli.report, false);
-            commands::send::run(&target, &text, no_enter, cli.force, &ctx)
+            commands::send::run(&target, &text, no_enter, as_name.as_deref(), full, cli.force, &ctx)
         }
         Commands::Signal { target, key } => {
             let ctx = output_ctx(cli.format, cli.plain, cli.v, cli.verbose, cli.report, false);
@@ -397,6 +440,24 @@ fn main() {
         } => {
             let ctx = output_ctx(cli.format, cli.plain, cli.v, cli.verbose, cli.report, false);
             commands::run::run(&target, &command, timeout, cli.force, &ctx)
+        }
+        Commands::Watch {
+            target,
+            until,
+            idle,
+            timeout,
+            as_name,
+        } => {
+            let ctx = output_ctx(cli.format, cli.plain, cli.v, cli.verbose, cli.report, false);
+            commands::watch::run(
+                &target,
+                until.as_deref(),
+                idle,
+                timeout,
+                as_name.as_deref(),
+                cli.force,
+                &ctx,
+            )
         }
         Commands::Init { zsh, bash, fish } => {
             let shell = if zsh { Some("zsh") } else if bash { Some("bash") }

@@ -68,6 +68,95 @@ fn test_await_already_completed() {
     );
 }
 
+/// Python one-liner: spawns a daemon thread that rewrites one line in
+/// place every 30ms (a spinner), independent of the REPL prompt. Shared by
+/// the animated-pane poll tests below (tranche B, task 4).
+fn animate_oneliner() -> &'static str {
+    "import sys,time,threading,itertools; threading.Thread(target=lambda: [(sys.stdout.write('\\rspin:%d  ' % n), sys.stdout.flush(), time.sleep(0.03)) for n in itertools.count()], daemon=True).start()"
+}
+
+#[test]
+fn test_poll_on_animated_pane_reaches_completed() {
+    // Tranche B, task 4: `poll_handle`'s `Diff`-strategy arm used to compare
+    // `current` against `last_poll_snapshot` for exact equality, so an
+    // animated pane's spinner line kept it "running" forever. Put a REPL
+    // (python3) in the pane so `tb start` picks the `Diff` strategy (no
+    // exit-code detector), start a background spinner, then poll repeatedly
+    // — each poll contributes one sample to `Handle::poll_samples`, and once
+    // enough history accumulates the spinner line is classified volatile
+    // and excluded, so the (static) rest of the screen reads as stable.
+    let start_cmd = format!(
+        "HANDLE=$(/usr/local/bin/tb start poll-anim \"{}\")",
+        animate_oneliner()
+    );
+
+    let results = docker_test(&[
+        TestStep::Tcb(&["mark", "poll-anim", "--pane", "$PANE1"]),
+        TestStep::Shell("tmux send-keys -t $PANE1 'python3' Enter"),
+        TestStep::Sleep(800),
+        TestStep::Shell(&start_cmd),
+        TestStep::Sleep(300),
+        TestStep::Tcb(&["poll", "$HANDLE", "--format", "json"]),
+        TestStep::Sleep(100),
+        TestStep::Tcb(&["poll", "$HANDLE", "--format", "json"]),
+        TestStep::Sleep(100),
+        TestStep::Tcb(&["poll", "$HANDLE", "--format", "json"]),
+        TestStep::Sleep(100),
+        TestStep::Tcb(&["poll", "$HANDLE", "--format", "json"]),
+        TestStep::Sleep(100),
+        TestStep::Tcb(&["poll", "$HANDLE", "--format", "json"]),
+        TestStep::Sleep(100),
+        TestStep::Tcb(&["poll", "$HANDLE", "--format", "json"]),
+    ]);
+
+    results[0].assert_success();
+    for r in &results[1..] {
+        r.assert_success();
+    }
+
+    let last = results.last().unwrap().json();
+    assert_eq!(
+        last["status"], "completed",
+        "Diff-strategy handle against an animated pane must eventually reach \
+         completed rather than staying running forever: {last}"
+    );
+    assert_eq!(last["stabilized"], true);
+}
+
+#[test]
+fn test_poll_reports_stabilized_true_before_completion() {
+    // Tranche B, task 4: `poll.rs`'s `stabilized` field used to capture the
+    // pane twice 50ms apart and report `a == b`, which an animated pane
+    // never satisfies. This is a *separate* self-contained check from
+    // `poll_handle`'s cross-call completion detection above, so it can
+    // report `stabilized: true` on the very first poll (its own burst has
+    // enough samples to classify the spinner volatile) even while `status`
+    // is still "running" (cross-call history hasn't accumulated yet).
+    let start_cmd = format!(
+        "HANDLE=$(/usr/local/bin/tb start poll-stab \"{}\")",
+        animate_oneliner()
+    );
+
+    let results = docker_test(&[
+        TestStep::Tcb(&["mark", "poll-stab", "--pane", "$PANE1"]),
+        TestStep::Shell("tmux send-keys -t $PANE1 'python3' Enter"),
+        TestStep::Sleep(800),
+        TestStep::Shell(&start_cmd),
+        TestStep::Sleep(300),
+        TestStep::Tcb(&["poll", "$HANDLE", "--format", "json"]),
+    ]);
+
+    results[0].assert_success();
+    results[1].assert_success();
+
+    let json = results[1].json();
+    assert_eq!(
+        json["stabilized"], true,
+        "stabilized should reflect the static rest of the screen even \
+         though the spinner line is still changing: {json}"
+    );
+}
+
 #[test]
 fn test_cancel_running_command() {
     let results = docker_test(&[

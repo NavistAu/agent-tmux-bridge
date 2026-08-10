@@ -1,4 +1,5 @@
 pub mod capture;
+pub mod delta;
 pub mod error;
 pub mod handle;
 pub mod heuristic;
@@ -11,7 +12,9 @@ pub mod render;
 pub mod report;
 pub mod sentinel;
 pub mod session;
+pub mod stability;
 pub mod tmux;
 pub mod vault;
+pub mod view;
 
 pub use pane_id::PaneId;

@@ -51,10 +51,14 @@ pub struct Handle {
     pub diff: Option<String>,
     #[serde(default)]
     pub elapsed: Option<String>,
-    /// Last pane content seen during poll (for stabilization detection).
-    /// Not included in output responses — internal bookkeeping only.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub last_poll_snapshot: Option<String>,
+    /// Rolling window of recent poll captures, oldest first, capped at the
+    /// stability predicate's window size (`stability::Stability`'s 5
+    /// samples — see `capture::poll_handle`). Persisted across `tb poll`
+    /// invocations so the volatility-tolerant comparator has enough history
+    /// to classify an animated line even though each poll only takes one
+    /// sample. Not included in output responses — internal bookkeeping only.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub poll_samples: Vec<String>,
     /// Detected pane type at command start (drives the capture strategy).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub pane_kind: Option<crate::pane_kind::PaneKind>,
@@ -222,7 +226,7 @@ mod tests {
             before_snapshot: "old content\nprompt$".to_string(),
             diff: None,
             elapsed: None,
-            last_poll_snapshot: None,
+            poll_samples: Vec::new(),
             pane_kind: None,
             capture_strategy: CaptureStrategy::Diff,
             nonce: None,

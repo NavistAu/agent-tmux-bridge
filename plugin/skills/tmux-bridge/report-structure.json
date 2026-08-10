@@ -18,10 +18,10 @@
     "_doc": "tb <cmd> --format json with no -v/--verbose/--report — the default shape an agent gets back unless it explicitly asks for more.",
     "run": { "diff": "+hi\n", "exit_code": 0 },
     "run_notes": "status is present only when it is something other than \"completed\" (tb run never shows it since it is always \"completed\"; tb await shows it for e.g. \"cancelled\"/\"pane_dead\"). redacted is present only when nonzero. No pane, no command echo, no elapsed below level 3.",
-    "send": { "status": "sent" },
-    "send_notes": "no pane screen at level 0 — the pre-send screen moves to -v.",
-    "read": { "output": "<current pane screen>" },
-    "read_notes": "no pane object, no lines count (derivable from output).",
+    "send": { "status": "sent", "view": "a1b2c3", "delta": "none" },
+    "send_notes": "no pane screen at level 0 — the pre-send screen moves to -v. view/delta are tranche B: view is the caller's view name (minted and returned when --as is omitted); delta is always \"none\" on a fresh/first-send view and output is empty either way — send captures the pre-send screen as the new baseline but never prints it, unlike read/watch. A caller must thread view back via --as to get a delta on a later send/read/watch; dropping it means every call starts from a blank baseline again.",
+    "read": { "view": "a1b2c3", "delta": "diff", "output": "<delta since the caller's view>" },
+    "read_notes": "no pane object, no lines count (derivable from output). view/delta are tranche B: delta is \"none\"|\"append\"|\"diff\"; output is the delta content, or the full screen when the view had no stored baseline (a fresh --as name, or --full). view is minted and returned when --as is omitted — thread it into the next call to get a delta instead of a full screen.",
     "list": {
       "panes": [
         { "name": "infra", "stable_id": "%3", "kind": "shell", "cwd": "/srv" }
@@ -35,12 +35,15 @@
     "status": { "kind": "shell", "host": "prod-01", "cwd": "/srv", "ssh_target": null, "vault_running": false },
     "status_on_agent_pane": { "kind": "agent", "host": "prod-01", "cwd": "/srv", "ssh_target": null, "vault_running": false, "peer": "worker-3f", "peer_status": "idle" },
     "status_notes": "status is the one exception where host/cwd are level-0 fields, not level-3 — pane metadata is this command's whole purpose. secrets_available is level 1+. There is no screen field at any level — it was removed entirely; use tb read for the screen.",
-    "peer_notes": "peer and peer_status are level 0 and appear only when a Claude Code session resolved for the pane. peer is the name SendMessage takes — reach for SendMessage rather than send/read/run/start, which refuse on such a pane unless --force. session_id and peer_cwd are level 1+; peer_cwd is the session's directory and need not equal the pane's cwd. peer_status is an open string (idle, shell, waiting, …), not a closed set. A forced command's response carries peer too, except tb start in text format, which stays a bare handle.",
+    "peer_notes": "peer and peer_status are level 0 and appear only when a Claude Code session resolved for the pane. peer is the name SendMessage takes — reach for SendMessage rather than send/read/run/start/watch, which refuse on such a pane unless --force. session_id and peer_cwd are level 1+; peer_cwd is the session's directory and need not equal the pane's cwd. peer_status is an open string (idle, shell, waiting, …), not a closed set. A forced command's response carries peer too, except tb start in text format, which stays a bare handle.",
     "start": { "handle": "18ca0ac58bf25d66-221" },
     "start_notes": "handle only — no status, no command echo, no pane. In text format this is a bare line with no key= prefix at all, by design (see format.text above).",
     "poll": { "status": "running", "stabilized": true, "exit_code": null },
     "poll_notes": "diff is present once the pane has changed since the snapshot (even mid-run); pane_current_command moves to level 1.",
     "await": { "diff": "+hi\n", "exit_code": 0 },
+    "watch": { "view": "a1b2c3", "delta": "append", "output": "<delta since the caller's view>" },
+    "watch_vs_await_notes": "tb await blocks on an async handle until a command completes; tb watch blocks on a pane until its screen matches a predicate (--until/--idle). Different object, different command — see command table.",
+    "watch_notes": "view/delta/output follow the same rules as read (fresh view or --full → the whole screen, never suppressed the way send's is). matched is present only when --until was given and fired — the screen line that matched; absent when --idle fired instead, or when --until was never passed. Guarded on agent panes exactly like send/read/run/start.",
     "cancel": { "status": "cancelled", "exit_code": null, "diff": "…" },
     "mark": { "status": "marked", "name": "infra" },
     "mark_notes": "pane_id is never surfaced by Render, at any level — only --report's full spill has it.",
@@ -52,7 +55,7 @@
     }
   },
   "with_report": {
-    "_doc": "--report on any command. The INLINE summary still honors the caller's --format/level exactly like the same command without --report — it is the same shape plus one added `report` scalar carrying the spill path. --report combined with --format csv is rejected outright (CSV has no field to carry the path). tb start in text format is exempt from even the `report` line: still just the bare handle, because any second line would corrupt HANDLE=$(tb start ...).",
+    "_doc": "--report on any command. The INLINE summary still honors the caller's --format/level exactly like the same command without --report — it is the same shape plus one added `report` scalar carrying the spill path. --report combined with --format csv is rejected outright (CSV has no field to carry the path). tb start in text format is exempt from even the `report` line: still just the bare handle, because any second line would corrupt HANDLE=$(tb start ...). `view`, `delta`, and `matched` (tranche B, on read/send/watch) are decision scalars, not bulky content — they stay in the INLINE summary at every verbosity level, same as `status`/`exit_code`; they are not added to BULKY_KEYS and do not move to the report file. Only `output` (the delta/screen body) spills.",
     "inline_summary_example": {
       "_format": "text (tb run's default format)",
       "text": "exit_code=0\nreport=/tmp/tb-reports/tb-<nonce>.json\n"
@@ -77,7 +80,9 @@
       "read_example": {
         "pane": { "name": "infra", "ns": null, "id": "0:1.0", "stable_id": "%3", "title": "bash", "host": "prod-01", "cwd": "/srv", "cmd": "bash", "locked": null, "kind": "shell" },
         "output": "<full ANSI-stripped pane screen>",
-        "lines": 40
+        "lines": 40,
+        "view": "a1b2c3",
+        "delta": "append"
       }
     }
   },
