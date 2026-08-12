@@ -26,6 +26,10 @@ pub fn run(target: &str, command: &str, force: bool, ctx: &OutputCtx) {
         }
     };
 
+    if let Err(e) = pane::require_designated(&info, target) {
+        tb_core::output::print_error(&e.to_string());
+    }
+
     // Look before you touch (tb_core::freshness) — `start` sends keys exactly
     // as `run` does, so it is gated identically.
     if let Err(e) = tb_core::freshness::guard(&pane_id, target) {

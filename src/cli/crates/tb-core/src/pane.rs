@@ -308,6 +308,25 @@ pub fn resolve_target(target: &str, force: bool) -> Result<(PaneId, PaneInfo)> {
     Err(TcbError::PaneNotFound(target.to_string()))
 }
 
+/// Refuse a write to a pane the user never designated.
+///
+/// `--force` lets a caller address an unregistered pane by raw `%N`. That was
+/// specced as an admin escape hatch — `docs/PLANNING.md`: "commands refuse to
+/// operate on unmarked panes (with `--force` to override **for admin use**)"
+/// — but it landed as a global flag on every command, available to every
+/// caller, and the qualifier reached neither the code nor the skill. An agent
+/// choosing its own raw `%N` target is the shape that caused the incident.
+///
+/// So `--force` keeps its read side: inspecting an unregistered pane is how
+/// you work out what it is. Writes require a codeword, which only `tb mark`
+/// creates and which the user is the one to point at.
+pub fn require_designated(info: &PaneInfo, display_name: &str) -> Result<()> {
+    if info.name.is_none() {
+        return Err(TcbError::PaneNotDesignated(display_name.to_string()));
+    }
+    Ok(())
+}
+
 /// Register a pane with a codeword.
 ///
 /// Scope-checked like every other targeting path. `tb mark --pane <raw>`

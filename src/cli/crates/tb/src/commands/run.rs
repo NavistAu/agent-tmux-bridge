@@ -20,6 +20,10 @@ pub fn run(target: &str, command: &str, timeout: u64, force: bool, ctx: &OutputC
         }
     };
 
+    if let Err(e) = pane::require_designated(&info, target) {
+        tb_core::output::print_error(&e.to_string());
+    }
+
     // Look before you touch (tb_core::freshness). Runs after the agent-pane
     // guard so a pane that should be reached by SendMessage says so first —
     // "read it before you drive it" is the wrong advice for a pane you should

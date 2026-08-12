@@ -78,6 +78,55 @@ fn the_refusal_names_the_remedy() {
     );
 }
 
+// --- --force opens reads on an unregistered pane, never writes ---
+
+#[test]
+fn force_no_longer_writes_to_an_unregistered_pane() {
+    // `--force` was specced as an admin escape hatch (docs/PLANNING.md: "with
+    // `--force` to override for admin use") and shipped as a global flag any
+    // caller could set on any command. An agent picking its own raw `%N`
+    // target is the shape that caused the incident.
+    let results = docker_tb_test(&[
+        &["run", "$PANE1", "echo hello", "--force"],
+        &["send", "$PANE1", "echo hello", "--force"],
+        &["signal", "$PANE1", "C-c", "--force"],
+    ]);
+    for (i, r) in results.iter().enumerate() {
+        r.assert_failure();
+        assert!(
+            r.stderr.contains("has no codeword"),
+            "command {i} must refuse an undesignated pane: {}",
+            r.stderr
+        );
+    }
+}
+
+#[test]
+fn force_still_reads_an_unregistered_pane() {
+    // Inspecting an unregistered pane is how you work out what it is, and it
+    // changes nothing. Only the write side is closed.
+    let results = docker_tb_test(&[
+        &["read", "$PANE1", "--force"],
+        &["status", "$PANE1", "--force"],
+    ]);
+    results[0].assert_success();
+    results[1].assert_success();
+}
+
+#[test]
+fn the_undesignated_refusal_distinguishes_itself_from_the_look_gate() {
+    // Two different problems with two different remedies: "you never looked"
+    // is fixed by reading, "no codeword" is fixed by asking the user which
+    // pane they mean. Collapsing them would send callers to the wrong fix.
+    let results = docker_tb_test(&[&["run", "$PANE1", "echo hello", "--force"]]);
+    let stderr = &results[0].stderr;
+    assert!(stderr.contains("tb mark"), "{stderr}");
+    assert!(
+        !stderr.contains("have not read pane"),
+        "should not be reported as a look-before-touch failure: {stderr}"
+    );
+}
+
 #[test]
 fn marking_a_pane_yourself_shows_you_its_screen() {
     // The reason `mark` → act needs no `tb read` between them: marking is the

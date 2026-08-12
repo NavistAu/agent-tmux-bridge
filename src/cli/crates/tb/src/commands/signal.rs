@@ -10,6 +10,10 @@ pub fn run(target: &str, key: &str, force: bool, ctx: &OutputCtx) {
         Err(e) => tb_core::output::print_error(&e.to_string()),
     };
 
+    if let Err(e) = pane::require_designated(&info, target) {
+        tb_core::output::print_error(&e.to_string());
+    }
+
     // Signalling is a write: C-c into the wrong pane kills the wrong job.
     // Unlike the other writes this deliberately admits an *unsettled* pane —
     // a pane that will not stop moving is the main reason to send C-c at all,

@@ -25,6 +25,10 @@ pub fn run(target: &str, timeout: u64, as_name: Option<&str>, force: bool, ctx: 
         }
     };
 
+    if let Err(e) = pane::require_designated(&info, target) {
+        tb_core::output::print_error(&e.to_string());
+    }
+
     // Look before you touch (tb_core::freshness). `submit` transmits Enter,
     // which is a write. In the normal flow it follows a `send --no-enter` on
     // the same pane, whose view advance already satisfies this — so the gate

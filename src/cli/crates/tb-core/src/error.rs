@@ -71,6 +71,13 @@ pub enum TcbError {
     )]
     ScopeNoAnchor(String),
 
+    /// A write was aimed at a pane with no codeword. `--force` opens reads on
+    /// an unregistered pane, never writes — see `pane::require_designated`.
+    #[error(
+        "pane '{0}' has no codeword, so it is not a pane you may write to\n       --force lets you read an unregistered pane; it does not let you drive one\n       ask the user which pane they mean, then `tb mark <name> --pane <id>`"
+    )]
+    PaneNotDesignated(String),
+
     /// Look-before-touch: the caller holds no observation of this pane, so a
     /// write would be fired blind. See `crate::freshness`.
     #[error(

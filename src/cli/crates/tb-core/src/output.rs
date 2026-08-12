@@ -2618,6 +2618,9 @@ mod tests {
             status: "marked".to_string(),
             name: "build".to_string(),
             pane_id: "%7".to_string(),
+            // The unmark/clear shape, which carries no screen. The
+            // screen-bearing shape is asserted separately below.
+            screen: None,
         };
         for level in 0u8..=3 {
             let json = crate::render::json_out::json_out(&resp, level);
@@ -2627,6 +2630,29 @@ mod tests {
             assert!(
                 value.get("pane_id").is_none(),
                 "pane_id must never surface via Render, level {level}: {value}"
+            );
+        }
+    }
+
+    /// `mark` returns the pane's screen at **level 0**, and the level matters:
+    /// it is what lets the look-before-touch gate (`crate::freshness`) admit
+    /// the documented mark-then-act sequence. Demoted below level 0, the
+    /// caller would not see the screen and the gate would be passing callers
+    /// who had observed nothing.
+    #[test]
+    fn mark_surfaces_the_screen_at_every_level_including_zero() {
+        let resp = MarkResponse {
+            status: "marked".to_string(),
+            name: "build".to_string(),
+            pane_id: "%7".to_string(),
+            screen: Some("$ ls\nfoo bar\n".to_string()),
+        };
+        for level in 0u8..=3 {
+            let json = crate::render::json_out::json_out(&resp, level);
+            let value: serde_json::Value = serde_json::from_str(&json).unwrap();
+            assert_eq!(
+                value["screen"], "$ ls\nfoo bar\n",
+                "screen must be present at level {level}: {value}"
             );
         }
     }

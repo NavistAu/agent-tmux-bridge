@@ -47,6 +47,10 @@ pub fn run(
         }
     };
 
+    if let Err(e) = pane::require_designated(&info, target) {
+        tb_core::output::print_error(&e.to_string());
+    }
+
     // Look before you touch (tb_core::freshness). After the agent-pane guard
     // so a pane that should be reached by SendMessage says so first. `send`
     // needs no matching `record` — it already advances its own view with the
