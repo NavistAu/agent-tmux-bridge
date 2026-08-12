@@ -13,7 +13,7 @@ const TCB_NS_OPTION: &str = "@tb_ns";
 /// Number of `|`-separated fields the list-panes format string produces.
 /// `title` is the last field and is parsed with `splitn` (see
 /// `parse_pane_list`) so it may itself contain `|`.
-const FIELD_COUNT: usize = 10;
+const FIELD_COUNT: usize = 12;
 
 /// Raw pane data from tmux list-panes.
 #[derive(Debug)]
@@ -22,6 +22,12 @@ struct RawPane {
     coordinate: String,
     /// Stable tmux pane id (`%N`). Unique within server lifetime.
     pane_id: String,
+    /// Stable tmux window id (`@N`) and session id (`$N`). Scope is decided on
+    /// these, not on the coordinate, for the same reason `PaneId` is canonical
+    /// everywhere else: coordinates shift under renumbering and `move-pane`,
+    /// and a scope check that drifts is worse than none.
+    window_id: String,
+    session_id: String,
     cmd: String,
     cwd: String,
     #[allow(dead_code)]
@@ -68,7 +74,9 @@ fn parse_pane_list(output: &str) -> Vec<RawPane> {
                     active: parts[5] == "*",
                     alternate_on: parts[7] == "1",
                     pane_in_mode: parts[8] == "1",
-                    title: parts[9].to_string(),
+                    window_id: parts[9].to_string(),
+                    session_id: parts[10].to_string(),
+                    title: parts[11].to_string(),
                 })
             } else {
                 None
@@ -108,8 +116,26 @@ fn resolve_host(cmd: &str, title: &str) -> String {
     }
 }
 
-/// List all tmux panes, enriching with TCB registration info.
+/// List the panes tb may reach, enriching with TCB registration info.
+///
+/// **This is where scope is enforced.** Every pane-targeting path in tb funnels
+/// through here, so filtering the inventory bounds reads and writes alike with
+/// one check — an agent cannot drive a pane it cannot enumerate. The single
+/// path that does not funnel through here is `resolve_target`'s
+/// `tmux::resolve_to_pane_id` fallback, which calls `scope::check` explicitly.
+///
+/// See `crate::scope` for the default (the agent's own window) and why a
+/// missing `$TMUX_PANE` reaches nothing rather than everything.
 pub fn list_panes() -> Result<Vec<PaneInfo>> {
+    let (panes, _, _) = list_panes_scoped()?;
+    Ok(panes)
+}
+
+/// `list_panes` plus the scope it was filtered by and the full unfiltered
+/// location inventory. Only `resolve_target` needs the extra two — it has to
+/// scope-check a pane that, by construction, is not in the filtered list.
+fn list_panes_scoped() -> Result<(Vec<PaneInfo>, crate::scope::Scope, Vec<crate::scope::PaneLocation>)>
+{
     // Use | as separator — tmux 3.4 converts \t to underscore in format
     // output. `pane_title` is last (see parse_pane_list's use of splitn),
     // which protects against a literal `|` inside the title. It does NOT
@@ -125,12 +151,33 @@ pub fn list_panes() -> Result<Vec<PaneInfo>> {
     // `pane_kind::classify` already avoids this: `alternate_on`/
     // `pane_in_mode` take precedence over `cmd`, so such panes still
     // classify as Tui.
-    let format = "#{session_name}:#{window_index}.#{pane_index}|#{pane_current_command}|#{pane_current_path}|#{pane_width}|#{pane_height}|#{?pane_active,*,}|#{pane_id}|#{alternate_on}|#{pane_in_mode}|#{pane_title}";
+    let format = "#{session_name}:#{window_index}.#{pane_index}|#{pane_current_command}|#{pane_current_path}|#{pane_width}|#{pane_height}|#{?pane_active,*,}|#{pane_id}|#{alternate_on}|#{pane_in_mode}|#{window_id}|#{session_id}|#{pane_title}";
     let output = tmux::list_all_panes(format)?;
     let raw_panes = parse_pane_list(&output);
 
+    // Resolve scope against the *unfiltered* inventory — the anchor pane has
+    // to be locatable even when it is the thing bounding what stays.
+    let locations: Vec<crate::scope::PaneLocation> = raw_panes
+        .iter()
+        .map(|r| crate::scope::PaneLocation {
+            pane_id: r.pane_id.clone(),
+            window_id: r.window_id.clone(),
+            session_id: r.session_id.clone(),
+        })
+        .collect();
+    let anchor = crate::scope::anchor();
+    let scope = crate::scope::resolve(anchor.as_deref(), &locations)?;
+
     let mut panes = Vec::new();
     for raw in raw_panes {
+        let location = crate::scope::PaneLocation {
+            pane_id: raw.pane_id.clone(),
+            window_id: raw.window_id.clone(),
+            session_id: raw.session_id.clone(),
+        };
+        if !scope.contains(&location) {
+            continue;
+        }
         let stable_id = match PaneId::parse(&raw.pane_id) {
             Ok(id) => id,
             Err(_) => continue,
@@ -167,7 +214,7 @@ pub fn list_panes() -> Result<Vec<PaneInfo>> {
         });
     }
 
-    Ok(panes)
+    Ok((panes, scope, locations))
 }
 
 /// Pick the single pane id whose name equals `codeword` from a pane list.
@@ -196,8 +243,14 @@ pub fn resolve_codeword(codeword: &str) -> Result<PaneId> {
 /// `%N` pane id. When `force` is false, raw targets only resolve if the pane
 /// is registered (has a codeword). Use `--force` to operate on unregistered
 /// panes.
+///
+/// **`--force` does not widen scope.** It steps over the registration gate and
+/// the agent-pane guard; an out-of-scope pane stays refused either way. The
+/// scope check is what stops a raw `%N` reaching a pane the agent was never
+/// pointed at, which is precisely how the incident this guard exists for
+/// happened — so it is the one gate no agent-supplied flag may open.
 pub fn resolve_target(target: &str, force: bool) -> Result<(PaneId, PaneInfo)> {
-    let panes = list_panes()?;
+    let (panes, scope, locations) = list_panes_scoped()?;
 
     // First try as codeword (fail closed on duplicates).
     match select_unique(&panes, target) {
@@ -220,7 +273,13 @@ pub fn resolve_target(target: &str, force: bool) -> Result<(PaneId, PaneInfo)> {
     // Fallback: target might be a form tmux understands (e.g. a raw %N not in
     // our list, or a partial/ambiguous coordinate). Try resolving through
     // tmux to get the canonical %N.
+    //
+    // This is the one path that reaches a pane without going through the
+    // scope-filtered inventory above, so it carries the scope check itself.
+    // The check runs *before* the `force` branch: `--force` is not a scope
+    // escape.
     if let Ok(stable_id) = tmux::resolve_to_pane_id(target) {
+        crate::scope::check(&scope, &stable_id, &locations, target)?;
         if tmux::pane_exists(&stable_id)? {
             if !force {
                 return Err(TcbError::PaneNotRegistered(target.to_string()));
@@ -250,13 +309,19 @@ pub fn resolve_target(target: &str, force: bool) -> Result<(PaneId, PaneInfo)> {
 }
 
 /// Register a pane with a codeword.
+///
+/// Scope-checked like every other targeting path. `tb mark --pane <raw>`
+/// resolves through `tmux::resolve_to_pane_id`, which does not go via the
+/// filtered inventory — without this check a codeword would launder an
+/// out-of-scope pane into a name the rest of tb would then honour.
 pub fn mark_pane(pane: &PaneId, codeword: &str) -> Result<()> {
     if !tmux::pane_exists(pane)? {
         return Err(TcbError::PaneNotFound(pane.to_string()));
     }
 
     // Check codeword isn't already taken by another pane
-    let panes = list_panes()?;
+    let (panes, scope, locations) = list_panes_scoped()?;
+    crate::scope::check(&scope, pane, &locations, pane.as_str())?;
     for p in &panes {
         if p.name.as_deref() == Some(codeword) && &p.stable_id != pane {
             return Err(TcbError::CodewordTaken(
@@ -368,7 +433,7 @@ mod tests {
 
     #[test]
     fn test_parse_pane_list_basic() {
-        let input = "main:0.0|bash|/home/user|120|40|*|%0|0|0|bash\nmain:0.1|vim|/home/user/src|120|40||%1|0|0|vim\n";
+        let input = "main:0.0|bash|/home/user|120|40|*|%0|0|0|@0|$0|bash\nmain:0.1|vim|/home/user/src|120|40||%1|0|0|@0|$0|vim\n";
         let panes = parse_pane_list(input);
         assert_eq!(panes.len(), 2);
         assert_eq!(panes[0].coordinate, "main:0.0");
@@ -389,7 +454,7 @@ mod tests {
 
     #[test]
     fn test_parse_pane_list_malformed_lines_skipped() {
-        let input = "main:0.0|bash|/home|120|40|*|%0|0|0|bash\nbad line\nmain:0.1|vim|/src|80|24||%1|0|0|vim\n";
+        let input = "main:0.0|bash|/home|120|40|*|%0|0|0|@0|$0|bash\nbad line\nmain:0.1|vim|/src|80|24||%1|0|0|@0|$0|vim\n";
         let panes = parse_pane_list(input);
         assert_eq!(panes.len(), 2);
     }
@@ -397,7 +462,7 @@ mod tests {
     #[test]
     fn test_parse_pane_list_dedups_grouped_sessions() {
         // Same %0 appears in two sessions (grouped) — should dedup to one entry
-        let input = "main:0.0|bash|/home|120|40|*|%0|0|0|bash\nmain-2:0.0|bash|/home|120|40|*|%0|0|0|bash\n";
+        let input = "main:0.0|bash|/home|120|40|*|%0|0|0|@0|$0|bash\nmain-2:0.0|bash|/home|120|40|*|%0|0|0|@0|$0|bash\n";
         let panes = parse_pane_list(input);
         assert_eq!(panes.len(), 1);
         // First-seen coordinate wins
@@ -415,7 +480,7 @@ mod tests {
 
     #[test]
     fn parse_pane_list_reads_extended_format() {
-        let input = "main:0.0|ssh|/home/user|120|40|*|%0|1|0|deploy@web01: ~/app\n";
+        let input = "main:0.0|ssh|/home/user|120|40|*|%0|1|0|@0|$0|deploy@web01: ~/app\n";
         let panes = parse_pane_list(input);
         assert_eq!(panes.len(), 1);
         let p = &panes[0];
@@ -435,7 +500,7 @@ mod tests {
         // separator itself. Title is the last field, parsed with splitn, so
         // embedded `|` must stay part of the title rather than shifting the
         // field count.
-        let input = "main:0.0|bash|/home|120|40||%0|0|0|left | right\n";
+        let input = "main:0.0|bash|/home|120|40||%0|0|0|@0|$0|left | right\n";
         let panes = parse_pane_list(input);
         assert_eq!(panes.len(), 1);
         assert_eq!(panes[0].title, "left | right");

@@ -1178,6 +1178,37 @@ impl Render for ModeResponse {
     }
 }
 
+/// Response from every `tb grant` form.
+///
+/// Note what is **not** here: the confirmation code. It goes to the attached
+/// tmux client's screen and nowhere else — putting it on stdout would let the
+/// agent read its own challenge back and the round trip would prove nothing.
+#[derive(Debug, Serialize)]
+pub struct GrantResponse {
+    /// `awaiting-confirmation`, `granted`, `revoked`, `active` or `none`.
+    pub status: String,
+    /// The grant in the spelling the user would type, e.g.
+    /// `tb grant scope session`.
+    pub grant: Option<String>,
+    pub limit: Option<String>,
+    /// What the caller must do next, when that is not obvious from `status`.
+    pub note: Option<String>,
+}
+
+/// Level 0 carries everything: a grant response is four short fields and the
+/// caller needs all of them to know what to do next. Higher levels add
+/// nothing.
+impl Render for GrantResponse {
+    fn scalars(&self, _level: u8) -> Vec<(&'static str, Scalar)> {
+        vec![
+            ("status", Scalar::Str(self.status.clone())),
+            ("grant", opt_cell(&self.grant)),
+            ("limit", opt_cell(&self.limit)),
+            ("note", opt_cell(&self.note)),
+        ]
+    }
+}
+
 /// Response from `tb vault store`.
 #[derive(Debug, Serialize)]
 pub struct VaultStoreResponse {

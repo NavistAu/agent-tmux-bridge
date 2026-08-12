@@ -297,6 +297,67 @@ enum Commands {
         #[arg(long)] bash: bool,
         #[arg(long)] fish: bool,
     },
+
+    /// Widen tb past its defaults (window scope, raw tmux denied).
+    ///
+    /// Requesting a grant displays a confirmation code on the user's screen and
+    /// grants nothing. Ask the user to read the code out, then
+    /// `tb grant --confirm <CODE>`. You cannot grant yourself anything.
+    Grant {
+        #[command(subcommand)]
+        action: Option<GrantAction>,
+
+        /// Exchange a code the user read out for the grant it stands for
+        #[arg(long, value_name = "CODE")]
+        confirm: Option<String>,
+
+        /// Show what is currently granted
+        #[arg(long)]
+        status: bool,
+
+        /// Drop all grants immediately
+        #[arg(long)]
+        revoke_all: bool,
+
+        /// Spend one raw-tmux use; exit 0 if a grant was live. For the
+        /// PreToolUse hook, not for interactive use.
+        #[arg(long, hide = true)]
+        consume_raw_tmux: bool,
+    },
+}
+
+/// Grant limits. Exactly one is required — an unbounded grant is the state
+/// this whole mechanism exists to prevent.
+#[derive(clap::Args, Debug)]
+struct GrantLimitArgs {
+    /// Bound the grant to N invocations
+    #[arg(long, value_name = "N")]
+    uses: Option<u32>,
+
+    /// Bound the grant to a duration: 30s, 10m, 2h
+    #[arg(long = "for", value_name = "DURATION")]
+    for_spec: Option<String>,
+
+    /// Bound the grant to a wall-clock time today: 15:00
+    #[arg(long, value_name = "HH:MM")]
+    until: Option<String>,
+}
+
+#[derive(clap::Subcommand)]
+enum GrantAction {
+    /// Widen which panes tb may reach
+    Scope {
+        /// window (the default), session, or server
+        level: String,
+
+        #[command(flatten)]
+        limit: GrantLimitArgs,
+    },
+    /// Allow raw tmux invocations from the Bash tool
+    RawTmux {
+        #[command(flatten)]
+        limit: GrantLimitArgs,
+    },
 }
 
 #[derive(clap::Subcommand)]
@@ -487,6 +548,52 @@ fn main() {
             let shell = if zsh { Some("zsh") } else if bash { Some("bash") }
                         else if fish { Some("fish") } else { None };
             commands::init::run(shell);
+        }
+        Commands::Grant {
+            action,
+            confirm,
+            status,
+            revoke_all,
+            consume_raw_tmux,
+        } => {
+            // The hook path exits directly on a status code and never renders,
+            // so it is checked before anything builds an OutputCtx.
+            if consume_raw_tmux {
+                commands::grant::consume_raw_tmux();
+            }
+            let ctx = output_ctx(cli.format, cli.plain, cli.v, cli.verbose, cli.report, false);
+            if let Some(code) = confirm {
+                commands::grant::confirm(&code, &ctx);
+            } else if revoke_all {
+                commands::grant::revoke(None, &ctx);
+            } else if status || action.is_none() {
+                // Bare `tb grant` reports rather than doing anything. A
+                // typo'd grant request must not silently become a no-op that
+                // the caller reads as success.
+                commands::grant::status(&ctx);
+            } else {
+                let (kind, limit_args) = match action.unwrap() {
+                    GrantAction::Scope { level, limit } => {
+                        let parsed = match level.parse::<tb_core::scope::ScopeLevel>() {
+                            Ok(l) => l,
+                            Err(e) => tb_core::output::print_error(&e.to_string()),
+                        };
+                        (commands::grant::scope_kind(parsed), limit)
+                    }
+                    GrantAction::RawTmux { limit } => {
+                        (tb_core::grant::GrantKind::RawTmux, limit)
+                    }
+                };
+                let limit = match tb_core::grant::parse_limit(
+                    limit_args.uses,
+                    limit_args.for_spec.as_deref(),
+                    limit_args.until.as_deref(),
+                ) {
+                    Ok(l) => l,
+                    Err(e) => tb_core::output::print_error(&e.to_string()),
+                };
+                commands::grant::request(kind, limit, &ctx);
+            }
         }
     }
 }

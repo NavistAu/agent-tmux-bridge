@@ -5,6 +5,7 @@ mod test_mark;
 mod test_read;
 mod test_registration_gate;
 mod test_run;
+mod test_scope;
 mod test_send;
 mod test_start;
 mod test_submit;
