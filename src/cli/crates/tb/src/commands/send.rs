@@ -47,6 +47,14 @@ pub fn run(
         }
     };
 
+    // Look before you touch (tb_core::freshness). After the agent-pane guard
+    // so a pane that should be reached by SendMessage says so first. `send`
+    // needs no matching `record` — it already advances its own view with the
+    // post-send screen further down.
+    if let Err(e) = tb_core::freshness::guard(&pane_id, target) {
+        tb_core::output::print_error(&e.to_string());
+    }
+
     // Validated before any view-store filesystem access (spec §1).
     let view_name = match as_name {
         Some(n) => {

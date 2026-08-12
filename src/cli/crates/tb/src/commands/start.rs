@@ -26,10 +26,22 @@ pub fn run(target: &str, command: &str, force: bool, ctx: &OutputCtx) {
         }
     };
 
+    // Look before you touch (tb_core::freshness) — `start` sends keys exactly
+    // as `run` does, so it is gated identically.
+    if let Err(e) = tb_core::freshness::guard(&pane_id, target) {
+        tb_core::output::print_error(&e.to_string());
+    }
+
     let handle = match capture::start_command(&pane_id, info.name.as_deref(), command) {
         Ok(h) => h,
         Err(e) => tb_core::output::print_error(&e.to_string()),
     };
+
+    // The command is now running, so this baseline is a moving target by
+    // design. Recording it anyway is what makes the *next* write report
+    // "still changing" rather than "you never looked" — the accurate
+    // complaint, with the remedy (`tb await <handle>`) attached.
+    tb_core::freshness::record_current(&pane_id);
 
     emit(
         &StartResponse {

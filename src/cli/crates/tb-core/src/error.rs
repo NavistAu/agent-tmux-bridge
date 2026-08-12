@@ -71,6 +71,25 @@ pub enum TcbError {
     )]
     ScopeNoAnchor(String),
 
+    /// Look-before-touch: the caller holds no observation of this pane, so a
+    /// write would be fired blind. See `crate::freshness`.
+    #[error(
+        "you have not read pane '{0}' — run `tb read {0}` first, then act on what it shows\n       (tb refuses writes to a pane you have not looked at)"
+    )]
+    NotLooked(String),
+
+    /// The caller looked, but the pane has moved on since. The delta rides in
+    /// the message so the refusal itself re-informs them.
+    #[error(
+        "pane '{0}' has changed since you read it — re-read it and decide again\n       what changed: {1}"
+    )]
+    ScreenMoved(String, String),
+
+    #[error(
+        "pane '{0}' is still changing — something is running or drawing\n       wait for it with `tb watch {0} --idle 500`, or `tb await <handle>` if you started it"
+    )]
+    PaneUnsettled(String),
+
     #[error("{0}")]
     GrantBadLimit(String),
 

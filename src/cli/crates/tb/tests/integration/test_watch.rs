@@ -94,7 +94,12 @@ fn test_watch_until_reports_matched_line() {
 fn test_watch_idle_returns_on_animated_pane() {
     let results = docker_test(&[
         TestStep::Tcb(&["mark", "idle-pane", "--pane", "$PANE1"]),
-        TestStep::Shell("tmux send-keys -t $PANE1 'python3' Enter"),
+        // Re-read after the pane changes, or the look-before-touch gate
+        // refuses the `send` below. Folded into the Shell step so no result
+        // indices shift.
+        TestStep::Shell(
+            "tmux send-keys -t $PANE1 'python3' Enter; sleep 0.8; /usr/local/bin/tb read idle-pane > /dev/null",
+        ),
         TestStep::Sleep(800),
         TestStep::Tcb(&["send", "idle-pane", animate_oneliner()]),
         TestStep::Sleep(300),

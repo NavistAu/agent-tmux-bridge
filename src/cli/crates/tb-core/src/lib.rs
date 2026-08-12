@@ -1,6 +1,7 @@
 pub mod capture;
 pub mod delta;
 pub mod error;
+pub mod freshness;
 pub mod grant;
 pub mod handle;
 pub mod heuristic;

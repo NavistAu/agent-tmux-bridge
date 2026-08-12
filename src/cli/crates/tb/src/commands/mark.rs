@@ -21,11 +21,28 @@ pub fn run_mark(name: &str, pane_id_arg: Option<&str>, ctx: &OutputCtx) {
         tb_core::output::print_error(&e.to_string());
     }
 
+    // Marking is the moment the user points you at a pane, so it is the
+    // moment to see what is on it. Capturing here serves two purposes at
+    // once: the caller is shown the screen, and the look-before-touch gate
+    // (tb_core::freshness) records that they were — which is what lets the
+    // documented `mark` → act sequence proceed without an extra `tb read`.
+    //
+    // Best-effort. A capture failure loses the convenience, not the mark:
+    // the caller is then told to read the pane before writing to it, which is
+    // the correct fallback rather than an error on a mark that did succeed.
+    let screen = tmux::capture_pane(&pane, 50)
+        .ok()
+        .map(|raw| tb_core::capture::strip_ansi(&raw));
+    if let Some(s) = &screen {
+        tb_core::freshness::record(&pane, s);
+    }
+
     emit(
         &MarkResponse {
             status: "marked".to_string(),
             name: name.to_string(),
             pane_id: pane.to_string(),
+            screen,
         },
         ctx,
     );
@@ -48,6 +65,9 @@ pub fn run_unmark(name: Option<&str>, ctx: &OutputCtx) {
             status: "unmarked".to_string(),
             name: codeword,
             pane_id,
+            // Nothing to show: the caller is giving the pane up, not taking
+            // it on.
+            screen: None,
         },
         ctx,
     );

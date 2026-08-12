@@ -25,6 +25,15 @@ pub fn run(target: &str, timeout: u64, as_name: Option<&str>, force: bool, ctx: 
         }
     };
 
+    // Look before you touch (tb_core::freshness). `submit` transmits Enter,
+    // which is a write. In the normal flow it follows a `send --no-enter` on
+    // the same pane, whose view advance already satisfies this — so the gate
+    // is invisible in the intended sequence and only bites when Enter is
+    // being sent to a pane the caller has not seen.
+    if let Err(e) = tb_core::freshness::guard(&pane_id, target) {
+        tb_core::output::print_error(&e.to_string());
+    }
+
     // Validated before any view-store filesystem access (spec §1).
     let view_name = match as_name {
         Some(n) => {

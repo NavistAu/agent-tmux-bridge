@@ -92,7 +92,11 @@ fn test_poll_on_animated_pane_reaches_completed() {
 
     let results = docker_test(&[
         TestStep::Tcb(&["mark", "poll-anim", "--pane", "$PANE1"]),
-        TestStep::Shell("tmux send-keys -t $PANE1 'python3' Enter"),
+        // Re-read after the pane changes, or the look-before-touch gate
+        // refuses the `tb start` below and `$HANDLE` comes back empty.
+        TestStep::Shell(
+            "tmux send-keys -t $PANE1 'python3' Enter; sleep 0.8; /usr/local/bin/tb read poll-anim > /dev/null",
+        ),
         TestStep::Sleep(800),
         TestStep::Shell(&start_cmd),
         TestStep::Sleep(300),
@@ -139,7 +143,11 @@ fn test_poll_reports_stabilized_true_before_completion() {
 
     let results = docker_test(&[
         TestStep::Tcb(&["mark", "poll-stab", "--pane", "$PANE1"]),
-        TestStep::Shell("tmux send-keys -t $PANE1 'python3' Enter"),
+        // Re-read after the pane changes, or the look-before-touch gate
+        // refuses the `tb start` below and `$HANDLE` comes back empty.
+        TestStep::Shell(
+            "tmux send-keys -t $PANE1 'python3' Enter; sleep 0.8; /usr/local/bin/tb read poll-stab > /dev/null",
+        ),
         TestStep::Sleep(800),
         TestStep::Shell(&start_cmd),
         TestStep::Sleep(300),

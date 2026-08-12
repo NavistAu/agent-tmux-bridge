@@ -11,6 +11,7 @@ mod test_start;
 mod test_submit;
 mod test_async;
 mod test_vault;
+mod test_freshness;
 mod test_heuristic;
 mod test_tmux_assumptions;
 mod test_probe;
