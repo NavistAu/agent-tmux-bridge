@@ -126,6 +126,92 @@ pub fn list_all_panes(format: &str) -> Result<String> {
     tmux_cmd(&["list-panes", "-a", "-F", format])
 }
 
+/// Get a **server**-level tmux user option. Returns None if unset.
+///
+/// Grants live here rather than in a file on purpose (see
+/// `docs/plans/scope-and-grants.md`): a file is forged with one `echo`, a
+/// server option is forged only with raw tmux — which is the permission the
+/// grant exists to hand out.
+pub fn get_server_option(option: &str) -> Result<Option<String>> {
+    match tmux_cmd(&["show-options", "-s", "-q", "-v", option]) {
+        Ok(val) => {
+            let trimmed = val.trim().to_string();
+            if trimmed.is_empty() {
+                Ok(None)
+            } else {
+                Ok(Some(trimmed))
+            }
+        }
+        Err(TcbError::TmuxCommand(_)) => Ok(None),
+        Err(e) => Err(e),
+    }
+}
+
+/// Set a server-level tmux user option.
+pub fn set_server_option(option: &str, value: &str) -> Result<()> {
+    tmux_cmd(&["set-option", "-s", option, value])?;
+    Ok(())
+}
+
+/// Unset a server-level tmux user option. A already-unset option is not an
+/// error — revoking a grant that was never issued is a no-op, not a failure.
+pub fn unset_server_option(option: &str) -> Result<()> {
+    match tmux_cmd(&["set-option", "-s", "-u", option]) {
+        Ok(_) => Ok(()),
+        Err(TcbError::TmuxCommand(_)) => Ok(()),
+        Err(e) => Err(e),
+    }
+}
+
+/// True when at least one tmux client is attached to the server.
+///
+/// The grant challenge is delivered to an attached client's screen. With no
+/// client there is nowhere to deliver it, so `tb grant` refuses rather than
+/// falling back to issuing unchallenged.
+pub fn has_attached_client() -> Result<bool> {
+    match tmux_cmd(&["list-clients", "-F", "#{client_name}"]) {
+        Ok(out) => Ok(!out.trim().is_empty()),
+        Err(TcbError::TmuxCommand(_)) => Ok(false),
+        Err(TcbError::TmuxNotRunning) => Ok(false),
+        Err(e) => Err(e),
+    }
+}
+
+/// Show `text` on the attached client's screen, where the agent cannot read
+/// it back — tb exposes no command that captures a popup or the status line.
+///
+/// Tries `display-popup` first (tmux >= 3.2; stays up until dismissed), and
+/// falls back to a 20-second `display-message` on older tmux. The popup runs
+/// `cat` against a here-string rather than interpolating `text` into a shell
+/// command, so a code containing shell metacharacters cannot escape — the
+/// generated alphabet has none, but the safety should not depend on that.
+pub fn display_to_client(title: &str, text: &str) -> Result<()> {
+    let body = format!("printf '%s\\n' {}; read _", shell_quote(text));
+    let popup = tmux_cmd(&[
+        "display-popup",
+        "-w",
+        "50",
+        "-h",
+        "8",
+        "-T",
+        title,
+        "-E",
+        "sh",
+        "-c",
+        &body,
+    ]);
+    if popup.is_ok() {
+        return Ok(());
+    }
+    tmux_cmd(&["display-message", "-d", "20000", text])?;
+    Ok(())
+}
+
+/// Wrap `s` in single quotes for safe inclusion in an `sh -c` string.
+fn shell_quote(s: &str) -> String {
+    format!("'{}'", s.replace('\'', r"'\''"))
+}
+
 /// Block on a tmux wait-for channel with timeout.
 /// Uses polling via try_wait since tmux wait-for has no built-in timeout.
 pub fn wait_for(channel: &str, timeout: Duration) -> Result<()> {

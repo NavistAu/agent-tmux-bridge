@@ -111,7 +111,12 @@ fn test_run_against_animated_tui_completes() {
 
     let results = docker_test(&[
         TestStep::Tcb(&["mark", "run-anim", "--pane", "$PANE1"]),
-        TestStep::Shell("tmux send-keys -t $PANE1 'python3' Enter"),
+        // The pane changes out from under the mark, so the look-before-touch
+        // gate would refuse the write below. Re-read inside this Shell step
+        // rather than as a Tcb step, so no result indices shift.
+        TestStep::Shell(
+            "tmux send-keys -t $PANE1 'python3' Enter; sleep 0.8; /usr/local/bin/tb read run-anim > /dev/null",
+        ),
         TestStep::Sleep(800),
         TestStep::Tcb(&[
             "run",

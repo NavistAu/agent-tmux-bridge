@@ -744,6 +744,17 @@ pub struct MarkResponse {
     pub status: String,
     pub name: String,
     pub pane_id: String,
+    /// The pane's screen as of marking — `Some` for `mark`, `None` for
+    /// `unmark`/`clear`/`prune`, which have no pane to show.
+    ///
+    /// Marking is the moment the user points you at a pane, so it is the
+    /// natural moment to see what is on it. Showing it here is also what lets
+    /// the look-before-touch gate (`crate::freshness`) admit the documented
+    /// `mark` → act sequence without an extra round trip: the screen really
+    /// was in the caller's context before it wrote. If this were demoted below
+    /// level 0 the gate would be passing callers who had not seen anything,
+    /// and the guarantee would be a lie.
+    pub screen: Option<String>,
 }
 
 /// Level 0 (and every level — spec §2's row for this family is just
@@ -752,12 +763,19 @@ pub struct MarkResponse {
 /// spill but is never surfaced via `Render` — this response carries a bare
 /// id string, not a `PaneInfo`, so there is no established "level-3 full
 /// PaneInfo" rung for it to join.
+///
+/// `screen` joins them at level 0 when present — see the field's own note for
+/// why it cannot be demoted.
 impl Render for MarkResponse {
     fn scalars(&self, _level: u8) -> Vec<(&'static str, Scalar)> {
-        vec![
+        let mut scalars = vec![
             ("status", Scalar::Str(self.status.clone())),
             ("name", Scalar::Str(self.name.clone())),
-        ]
+        ];
+        if let Some(screen) = &self.screen {
+            scalars.push(("screen", Scalar::Str(screen.clone())));
+        }
+        scalars
     }
 }
 
@@ -1175,6 +1193,37 @@ impl Render for ModeResponse {
             extend_pane_metadata(&mut scalars, &self.pane);
         }
         scalars
+    }
+}
+
+/// Response from every `tb grant` form.
+///
+/// Note what is **not** here: the confirmation code. It goes to the attached
+/// tmux client's screen and nowhere else — putting it on stdout would let the
+/// agent read its own challenge back and the round trip would prove nothing.
+#[derive(Debug, Serialize)]
+pub struct GrantResponse {
+    /// `awaiting-confirmation`, `granted`, `revoked`, `active` or `none`.
+    pub status: String,
+    /// The grant in the spelling the user would type, e.g.
+    /// `tb grant scope session`.
+    pub grant: Option<String>,
+    pub limit: Option<String>,
+    /// What the caller must do next, when that is not obvious from `status`.
+    pub note: Option<String>,
+}
+
+/// Level 0 carries everything: a grant response is four short fields and the
+/// caller needs all of them to know what to do next. Higher levels add
+/// nothing.
+impl Render for GrantResponse {
+    fn scalars(&self, _level: u8) -> Vec<(&'static str, Scalar)> {
+        vec![
+            ("status", Scalar::Str(self.status.clone())),
+            ("grant", opt_cell(&self.grant)),
+            ("limit", opt_cell(&self.limit)),
+            ("note", opt_cell(&self.note)),
+        ]
     }
 }
 
@@ -2569,6 +2618,9 @@ mod tests {
             status: "marked".to_string(),
             name: "build".to_string(),
             pane_id: "%7".to_string(),
+            // The unmark/clear shape, which carries no screen. The
+            // screen-bearing shape is asserted separately below.
+            screen: None,
         };
         for level in 0u8..=3 {
             let json = crate::render::json_out::json_out(&resp, level);
@@ -2578,6 +2630,29 @@ mod tests {
             assert!(
                 value.get("pane_id").is_none(),
                 "pane_id must never surface via Render, level {level}: {value}"
+            );
+        }
+    }
+
+    /// `mark` returns the pane's screen at **level 0**, and the level matters:
+    /// it is what lets the look-before-touch gate (`crate::freshness`) admit
+    /// the documented mark-then-act sequence. Demoted below level 0, the
+    /// caller would not see the screen and the gate would be passing callers
+    /// who had observed nothing.
+    #[test]
+    fn mark_surfaces_the_screen_at_every_level_including_zero() {
+        let resp = MarkResponse {
+            status: "marked".to_string(),
+            name: "build".to_string(),
+            pane_id: "%7".to_string(),
+            screen: Some("$ ls\nfoo bar\n".to_string()),
+        };
+        for level in 0u8..=3 {
+            let json = crate::render::json_out::json_out(&resp, level);
+            let value: serde_json::Value = serde_json::from_str(&json).unwrap();
+            assert_eq!(
+                value["screen"], "$ ls\nfoo bar\n",
+                "screen must be present at level {level}: {value}"
             );
         }
     }

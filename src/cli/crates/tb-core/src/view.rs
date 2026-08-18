@@ -55,6 +55,20 @@ pub struct View {
     /// deserializes as `None` rather than failing.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub pending_text: Option<String>,
+    /// The `$TMUX_PANE` of whoever captured this view — the same anchor
+    /// `crate::scope` decides reach from.
+    ///
+    /// Recorded so the look-before-touch gate (`crate::freshness`) can tell
+    /// *your* observation from someone else's. View files are keyed by server
+    /// and pane only, so without this, agent A reading a pane would satisfy
+    /// agent B's obligation to look at it — and B would fire into a pane it
+    /// had never seen, which is the whole failure being prevented.
+    ///
+    /// `#[serde(default)]` so a view written before this field existed loads
+    /// as `None`. `None` never satisfies the gate, so old views degrade to
+    /// "look again" rather than to a false pass.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub anchor: Option<String>,
 }
 
 /// Validate a caller-supplied view name before any filesystem access.
@@ -198,7 +212,63 @@ pub fn advance(
         revision,
         screen: screen.to_string(),
         pending_text,
+        anchor: crate::scope::anchor(),
     })
+}
+
+/// Every live view of `pane`, newest first.
+///
+/// `load` finds one view by name; the look-before-touch gate needs all of
+/// them, because a write does not carry the name of the read that justified
+/// it. Stale records (written by a since-restarted tmux server, whose `%N`
+/// may now name a different pane) are deleted rather than returned, exactly
+/// as `load` does.
+pub fn load_all(pane: &PaneId) -> Vec<View> {
+    let dir = views_dir();
+    // Matches `view_suffix`'s shape exactly, `%` and all: filenames are
+    // `<server_pid>-<%N>-<name>.json`. Stripping the `%` here looked
+    // harmless and matched nothing at all.
+    let pane_infix = format!("-{}-", pane.as_str());
+    let current = tmux::server_pid()
+        .ok()
+        .and_then(|s| s.trim().parse::<u32>().ok());
+
+    let Ok(entries) = std::fs::read_dir(&dir) else {
+        return Vec::new();
+    };
+    let mut found = Vec::new();
+    for entry in entries.flatten() {
+        let path = entry.path();
+        let Some(name) = path.file_name().and_then(|n| n.to_str()) else {
+            continue;
+        };
+        if !name.contains(&pane_infix) || !name.ends_with(".json") {
+            continue;
+        }
+        let Ok(json) = std::fs::read_to_string(&path) else {
+            continue;
+        };
+        let Ok(v) = serde_json::from_str::<View>(&json) else {
+            let _ = std::fs::remove_file(&path);
+            continue;
+        };
+        // Re-check the pane id from the record rather than trusting the
+        // filename match: `-1-` is a substring of `-11-`.
+        if &v.pane_id != pane {
+            continue;
+        }
+        if current == Some(v.server_pid) {
+            found.push(v);
+        } else {
+            let _ = std::fs::remove_file(&path);
+        }
+    }
+    found.sort_by(|a, b| {
+        b.captured_at
+            .partial_cmp(&a.captured_at)
+            .unwrap_or(std::cmp::Ordering::Equal)
+    });
+    found
 }
 
 /// Remove view files older than `VIEW_TTL_SECS`, matching the report
@@ -242,6 +312,7 @@ mod tests {
             revision: 1,
             screen: "line one\nline two".to_string(),
             pending_text: None,
+            anchor: None,
         }
     }
 

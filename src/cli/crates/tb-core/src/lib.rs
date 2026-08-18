@@ -1,6 +1,8 @@
 pub mod capture;
 pub mod delta;
 pub mod error;
+pub mod freshness;
+pub mod grant;
 pub mod handle;
 pub mod heuristic;
 pub mod output;
@@ -10,6 +12,7 @@ pub mod pane_kind;
 pub mod probe;
 pub mod render;
 pub mod report;
+pub mod scope;
 pub mod sentinel;
 pub mod session;
 pub mod stability;

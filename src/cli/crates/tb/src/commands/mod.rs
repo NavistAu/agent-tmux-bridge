@@ -1,6 +1,7 @@
 pub mod await_cmd;
 pub mod cancel;
 pub mod find;
+pub mod grant;
 pub mod init;
 pub mod list;
 pub mod mark;

@@ -176,6 +176,13 @@ fn test_start_gcs_orphaned_handles() {
         // `tb start` should GC the stale handle.
         TestStep::Shell("tmux split-window -t test:0 -h"),
         TestStep::Sleep(300),
+        // Re-anchor. `%N` ids reset when the server restarts, so the
+        // entrypoint's `$TMUX_PANE` now names a pane that no longer exists —
+        // which is no anchor at all, and tb correctly reaches nothing. A real
+        // caller surviving a server restart is in the same position.
+        TestStep::Shell(
+            "export TMUX_PANE=$(tmux display-message -t test:0.0 -p '#{pane_id}')",
+        ),
         TestStep::Tcb(&["mark", "gc-probe", "--pane", "test:0.0"]),
         TestStep::Shell("/usr/local/bin/tb start gc-probe 'echo gc' > /dev/null 2>&1 || true"),
         // Orphaned handle should be gone; emitted as a hand-built NDJSON line

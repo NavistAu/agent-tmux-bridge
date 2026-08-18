@@ -54,6 +54,66 @@ pub enum TcbError {
     )]
     AgentPaneGuarded(String, String, String),
 
+    /// Pane `.0` exists but sits outside the current scope (`.1`). `.2` is the
+    /// next level up, so the message can name the exact grant to ask for.
+    /// Deliberately says nothing about *where* the target actually lives —
+    /// see `scope::Scope::refusal`.
+    #[error(
+        "pane '{0}' is outside your {1} scope\n       ask the user to run: tb grant scope {2} --for 10m"
+    )]
+    ScopeRefused(String, String, String),
+
+    /// No `$TMUX_PANE`, so there is no window to scope to and nothing is
+    /// reachable. Distinct from `ScopeRefused` because no grant short of
+    /// `server` can fix it.
+    #[error(
+        "pane '{0}' is unreachable — tb is not running inside tmux, so it has no anchor window\n       ask the user to run: tb grant scope server --for 10m"
+    )]
+    ScopeNoAnchor(String),
+
+    /// A write was aimed at a pane with no codeword. `--force` opens reads on
+    /// an unregistered pane, never writes — see `pane::require_designated`.
+    #[error(
+        "pane '{0}' has no codeword, so it is not a pane you may write to\n       --force lets you read an unregistered pane; it does not let you drive one\n       ask the user which pane they mean, then `tb mark <name> --pane <id>`"
+    )]
+    PaneNotDesignated(String),
+
+    /// Look-before-touch: the caller holds no observation of this pane, so a
+    /// write would be fired blind. See `crate::freshness`.
+    #[error(
+        "you have not read pane '{0}' — run `tb read {0}` first, then act on what it shows\n       (tb refuses writes to a pane you have not looked at)"
+    )]
+    NotLooked(String),
+
+    /// The caller looked, but the pane has moved on since. The delta rides in
+    /// the message so the refusal itself re-informs them.
+    #[error(
+        "pane '{0}' has changed since you read it — re-read it and decide again\n       what changed: {1}"
+    )]
+    ScreenMoved(String, String),
+
+    #[error(
+        "pane '{0}' is still changing — something is running or drawing\n       wait for it with `tb watch {0} --idle 500`, or `tb await <handle>` if you started it"
+    )]
+    PaneUnsettled(String),
+
+    #[error("{0}")]
+    GrantBadLimit(String),
+
+    #[error(
+        "no tmux client is attached, so the confirmation code cannot be shown to anyone — grant refused"
+    )]
+    GrantNoClient,
+
+    #[error("no grant is awaiting confirmation — run `tb grant <kind>` first to get a code")]
+    GrantNoPending,
+
+    #[error("that confirmation code expired — ask the user to request a fresh one")]
+    GrantChallengeExpired,
+
+    #[error("wrong confirmation code — the pending grant has been cleared, start over")]
+    GrantBadCode,
+
     #[error(transparent)]
     Io(#[from] std::io::Error),
 }
