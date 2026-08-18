@@ -166,7 +166,7 @@ pub fn run_command(pane: &PaneId, cmd: &str, timeout: Duration) -> Result<RunRes
             // repl / tui / unknown: send verbatim, stabilize, no exit code.
             tmux::send_keys(pane, cmd, true)?;
             tmux::send_enter(pane)?;
-            let after = wait_for_stabilization(pane, timeout)?;
+            let after = wait_for_stabilization(pane, &before, timeout)?;
             (after, None)
         }
     };
@@ -188,8 +188,27 @@ pub fn run_command(pane: &PaneId, cmd: &str, timeout: Duration) -> Result<RunRes
 /// "Stable" is judged by the volatility-tolerant comparator (`Stability`):
 /// a line that keeps changing on its own cadence (a spinner, an elapsed-time
 /// counter) is excluded from the comparison rather than defeating it forever.
-fn wait_for_stabilization(pane: &PaneId, timeout: Duration) -> Result<String> {
-    wait_for_condition(pane, None, timeout).map(|(content, _)| content)
+fn wait_for_stabilization(pane: &PaneId, before: &str, timeout: Duration) -> Result<String> {
+    wait_for_condition(pane, before, None, timeout).map(|(content, _)| content)
+}
+
+/// Lines present in `after` that were not present in `before`, in `after`'s
+/// order — i.e. content the awaited command actually produced, not whatever
+/// was already on screen (up to `CAPTURE_DEPTH` lines of scrollback) when it
+/// started. A line-level diff rather than set subtraction so a line that
+/// merely scrolled up unchanged is not misread as newly produced.
+fn new_lines(before: &str, after: &str) -> Vec<String> {
+    use similar::ChangeTag;
+    TextDiff::from_lines(before, after)
+        .iter_all_changes()
+        .filter(|c| c.tag() == ChangeTag::Insert)
+        .map(|c| {
+            c.as_str()
+                .unwrap_or_default()
+                .trim_end_matches('\n')
+                .to_string()
+        })
+        .collect()
 }
 
 /// Block until pane content matches `until` (if given) or has stabilized
@@ -202,14 +221,21 @@ fn wait_for_stabilization(pane: &PaneId, timeout: Duration) -> Result<String> {
 /// against a pane that legitimately never goes idle (a build log that keeps
 /// printing after success, a chatty dashboard).
 ///
-/// With `until: None` this is byte-for-byte the pre-tranche-G
-/// `wait_for_stabilization` loop — the regex check is a no-op branch each
-/// iteration, so `run_command`/`cancel_handle` see no behavior change.
+/// `until` is matched only against `new_lines(before, current)` — content
+/// produced since `before` was captured — never against the raw current
+/// capture. Without this, `--until` fires on stale scrollback already on
+/// screen when the awaited command started (a leftover status line, a REPL
+/// prompt), reporting completion before the command has produced anything.
+///
+/// With `until: None` the regex check is a no-op branch each iteration
+/// (`new_lines` is not even computed), so `run_command`/`cancel_handle` see
+/// no behavior change from pre-tranche-G `wait_for_stabilization`.
 ///
 /// Returns `(final_content, matched_line)`: `matched_line` is `Some` only
 /// when `until` fired before stabilization did.
 fn wait_for_condition(
     pane: &PaneId,
+    before: &str,
     until: Option<&Regex>,
     timeout: Duration,
 ) -> Result<(String, Option<String>)> {
@@ -221,7 +247,9 @@ fn wait_for_condition(
 
     loop {
         if let Some(re) = until {
-            let matched = current.lines().find(|l| re.is_match(l)).map(str::to_string);
+            let matched = new_lines(before, &current)
+                .into_iter()
+                .find(|l| re.is_match(l));
             if let Some(line) = matched {
                 return Ok((current, Some(line)));
             }
@@ -656,7 +684,8 @@ pub fn await_handle(
             let _ = std::fs::remove_file(&pipe);
         }
         _ => {
-            let (after, m) = wait_for_condition(&handle.pane_id, until, timeout)?;
+            let (after, m) =
+                wait_for_condition(&handle.pane_id, &handle.before_snapshot, until, timeout)?;
             handle.diff = Some(compute_diff(&handle.before_snapshot, &after));
             handle.status = "completed".to_string();
             matched = m;
@@ -692,7 +721,11 @@ pub fn cancel_handle(handle: &mut Handle) -> Result<()> {
     tmux::send_signal(&handle.pane_id, "C-c")?;
 
     // Short stabilization to let the interrupt land
-    match wait_for_stabilization(&handle.pane_id, Duration::from_secs(2)) {
+    match wait_for_stabilization(
+        &handle.pane_id,
+        &handle.before_snapshot,
+        Duration::from_secs(2),
+    ) {
         Ok(after) => {
             handle.diff = Some(compute_diff(&handle.before_snapshot, &after));
         }
@@ -780,6 +813,43 @@ mod tests {
     fn test_compute_diff_no_change() {
         let diff = compute_diff("same\n", "same\n");
         assert!(diff.is_empty());
+    }
+
+    // Regression for the `--until` false-positive fix: `new_lines` is what
+    // scopes `wait_for_condition`'s regex match to content the awaited
+    // command actually produced, excluding whatever was already on screen
+    // (up to `CAPTURE_DEPTH` lines of scrollback) when `before` was
+    // captured. Exercised directly rather than through a docker integration
+    // test because the realistic end-to-end scenario — a `Diff`-strategy
+    // pane that goes idle before genuinely new content appears — is won by
+    // `wait_for_condition`'s own idle-stability predicate as fast as or
+    // faster than a delayed reappearance of the marker can be engineered to
+    // fire, making elapsed-time-based assertions unable to distinguish
+    // "matched the stale line" from "matched the new one" reliably.
+
+    #[test]
+    fn test_new_lines_excludes_content_present_before() {
+        // The finding's exact failure scenario: a build's success line (or
+        // a REPL prompt) already on screen when `before` was captured, and
+        // the command hasn't produced anything new yet (`after == before`).
+        let before = "$ old-build\nBUILD SUCCEEDED\n$ \n";
+        let after = before;
+        assert!(
+            new_lines(before, after).is_empty(),
+            "nothing new was produced — no line should be eligible to match"
+        );
+    }
+
+    #[test]
+    fn test_new_lines_includes_genuinely_new_content() {
+        // The awaited command's own output includes a second, real
+        // occurrence of text that also appeared before it started.
+        let before = "$ old-build\nBUILD SUCCEEDED\n$ \n";
+        let after = "$ old-build\nBUILD SUCCEEDED\n$ new-build\ncompiling...\nBUILD SUCCEEDED\n";
+        assert_eq!(
+            new_lines(before, after),
+            vec!["$ new-build", "compiling...", "BUILD SUCCEEDED"]
+        );
     }
 
     #[test]
