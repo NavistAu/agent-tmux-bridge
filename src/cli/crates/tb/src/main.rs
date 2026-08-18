@@ -216,6 +216,14 @@ enum Commands {
     Await {
         /// Handle ID from tb start
         handle: String,
+        /// Regex to match against the captured screen; returns as soon as a
+        /// line matches, racing the handle's own completion signal — the
+        /// signal a `Diff`-strategy handle (repl/tui/unknown pane) otherwise
+        /// lacks against a pane that never goes idle. No effect on
+        /// `Integration`/`Sentinel` handles, which already have an exact
+        /// exit code.
+        #[arg(long)]
+        until: Option<String>,
         /// Timeout in seconds
         #[arg(long, default_value = "30")]
         timeout: u64,
@@ -475,9 +483,13 @@ fn main() {
             let ctx = output_ctx(cli.format, cli.plain, cli.v, cli.verbose, cli.report, false);
             commands::poll::run(&handle, &ctx)
         }
-        Commands::Await { handle, timeout } => {
+        Commands::Await {
+            handle,
+            until,
+            timeout,
+        } => {
             let ctx = output_ctx(cli.format, cli.plain, cli.v, cli.verbose, cli.report, false);
-            commands::await_cmd::run(&handle, timeout, &ctx)
+            commands::await_cmd::run(&handle, until.as_deref(), timeout, &ctx)
         }
         Commands::Cancel { handle } => {
             let ctx = output_ctx(cli.format, cli.plain, cli.v, cli.verbose, cli.report, false);

@@ -842,19 +842,29 @@ pub struct RunResponse {
     pub exit_code: Option<i32>,
     pub redacted: u32,
     pub elapsed: String,
+    /// The screen line that matched `tb await --until`, present only when
+    /// `--until` was given and fired before the handle's own completion
+    /// signal did (tranche G — mirrors `WatchResponse.matched`). Always
+    /// `None` on the `tb run` path, which has no `--until`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub matched: Option<String>,
     /// `Some` only when `--force` bypassed the agent-pane guard (spec §3,
     /// §4 — see `SendResponse.peer`).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub peer: Option<Session>,
 }
 
-/// Level 0: `exit_code` and the `diff` body (spec §2); `redacted` and
-/// `status` join them conditionally, on the same pattern: emit when the
+/// Level 0: `exit_code` and the `diff` body (spec §2); `redacted`, `status`,
+/// and `matched` join them conditionally, on the same pattern: emit when the
 /// value carries information, stay silent when it does not. `redacted` is
 /// gated on being nonzero — it is security-relevant and must stay visible
 /// whenever redaction fired. `status` is gated on being anything other than
-/// `"completed"` — see below for why. Neither gate depends on `level`; both
-/// hold at every level. No `command` echo (the caller supplied it), no
+/// `"completed"` — see below for why. `matched` (tranche G) is gated on
+/// being `Some` — it is `None` on every `tb run` response and on `tb await`
+/// responses where `--until` was absent or never fired, so it stays silent
+/// far more often than it appears, the same "omit the key" choice
+/// `WatchResponse.matched` already makes. None of the three gates depend on
+/// `level`; all hold at every level. No `command` echo (the caller supplied it), no
 /// `pane` (the caller named it), and no `elapsed` below level 3, where it
 /// joins the same six generic `PaneInfo` columns `read`/`send` add there.
 /// Level 2 adds `before`/`after` via `extra_bodies`, per spec §1's ladder
@@ -897,6 +907,9 @@ impl Render for RunResponse {
         }
         if self.status != "completed" {
             scalars.push(("status", Scalar::Str(self.status.clone())));
+        }
+        if let Some(matched) = &self.matched {
+            scalars.push(("matched", Scalar::Str(matched.clone())));
         }
         extend_peer(&mut scalars, &self.peer, level);
         if level >= 3 {
@@ -2037,6 +2050,7 @@ mod tests {
             exit_code: Some(1),
             redacted: 0,
             elapsed: "0.3s".to_string(),
+            matched: None,
             peer: None,
         };
         let json = crate::render::json_out::json_out(&resp, 0);
@@ -2071,6 +2085,7 @@ mod tests {
             exit_code: Some(0),
             redacted: 0,
             elapsed: "0.1s".to_string(),
+            matched: None,
             peer: None,
         };
         let json = crate::render::json_out::json_out(&resp, 0);
@@ -2093,6 +2108,7 @@ mod tests {
             exit_code: None,
             redacted: 0,
             elapsed: "0.1s".to_string(),
+            matched: None,
             peer: None,
         };
         let json = crate::render::json_out::json_out(&resp, 0);
@@ -2112,6 +2128,7 @@ mod tests {
             exit_code: Some(0),
             redacted: 0,
             elapsed: "0.1s".to_string(),
+            matched: None,
             peer: None,
         };
         let json = crate::render::json_out::json_out(&resp, 0);
@@ -2134,6 +2151,7 @@ mod tests {
             exit_code: Some(0),
             redacted: 2,
             elapsed: "0.1s".to_string(),
+            matched: None,
             peer: None,
         };
         let json = crate::render::json_out::json_out(&resp, 0);
@@ -2153,6 +2171,7 @@ mod tests {
             exit_code: Some(0),
             redacted: 0,
             elapsed: "0.4s".to_string(),
+            matched: None,
             peer: None,
         };
         let json = crate::render::json_out::json_out(&resp, 3);
@@ -2176,6 +2195,7 @@ mod tests {
             exit_code: Some(0),
             redacted: 0,
             elapsed: "0.2s".to_string(),
+            matched: None,
             peer: None,
         }
     }

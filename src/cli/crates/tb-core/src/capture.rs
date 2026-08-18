@@ -189,6 +189,30 @@ pub fn run_command(pane: &PaneId, cmd: &str, timeout: Duration) -> Result<RunRes
 /// a line that keeps changing on its own cadence (a spinner, an elapsed-time
 /// counter) is excluded from the comparison rather than defeating it forever.
 fn wait_for_stabilization(pane: &PaneId, timeout: Duration) -> Result<String> {
+    wait_for_condition(pane, None, timeout).map(|(content, _)| content)
+}
+
+/// Block until pane content matches `until` (if given) or has stabilized
+/// (`Stability::is_stable`, tolerating a spinner/clock line), or `timeout`
+/// elapses. Shared implementation behind `wait_for_stabilization` (no
+/// content condition — `run_command`'s repl/tui/unknown path,
+/// `cancel_handle`'s post-interrupt settle) and `await_handle`'s
+/// `Diff`-strategy arm (`--until`, tranche G): a `Diff` handle otherwise has
+/// only the idle predicate as a completion signal, which can only time out
+/// against a pane that legitimately never goes idle (a build log that keeps
+/// printing after success, a chatty dashboard).
+///
+/// With `until: None` this is byte-for-byte the pre-tranche-G
+/// `wait_for_stabilization` loop — the regex check is a no-op branch each
+/// iteration, so `run_command`/`cancel_handle` see no behavior change.
+///
+/// Returns `(final_content, matched_line)`: `matched_line` is `Some` only
+/// when `until` fired before stabilization did.
+fn wait_for_condition(
+    pane: &PaneId,
+    until: Option<&Regex>,
+    timeout: Duration,
+) -> Result<(String, Option<String>)> {
     let start = Instant::now();
     std::thread::sleep(Duration::from_millis(50));
     let mut stability = Stability::new();
@@ -196,6 +220,13 @@ fn wait_for_stabilization(pane: &PaneId, timeout: Duration) -> Result<String> {
     stability.push(&current);
 
     loop {
+        if let Some(re) = until {
+            let matched = current.lines().find(|l| re.is_match(l)).map(str::to_string);
+            if let Some(line) = matched {
+                return Ok((current, Some(line)));
+            }
+        }
+
         if start.elapsed() > timeout {
             return Err(TcbError::Timeout(timeout.as_secs()));
         }
@@ -208,7 +239,7 @@ fn wait_for_stabilization(pane: &PaneId, timeout: Duration) -> Result<String> {
         stability.push(&current);
 
         if stability.is_stable() {
-            return Ok(current);
+            return Ok((current, None));
         }
     }
 }
@@ -563,11 +594,23 @@ pub fn poll_handle(handle: &mut Handle) -> Result<()> {
 }
 
 /// Block until an async command completes (content stabilizes) or timeout.
-pub fn await_handle(handle: &mut Handle, timeout: Duration) -> Result<()> {
+///
+/// `until`, when given, is raced against the handle's own completion signal
+/// in its `Diff`-strategy arm only (tranche G — see
+/// `docs/plans/2026-08-19-await-until.md`): `Integration`/`Sentinel`
+/// handles already have an exact exit-code-based signal and ignore it.
+/// Returns the line that matched `until`, if it fired before the handle's
+/// own signal did; `None` otherwise (including when `until` is absent).
+pub fn await_handle(
+    handle: &mut Handle,
+    timeout: Duration,
+    until: Option<&Regex>,
+) -> Result<Option<String>> {
     if handle.status != "running" {
-        return Ok(());
+        return Ok(None);
     }
 
+    let mut matched = None;
     match handle.capture_strategy {
         CaptureStrategy::Integration => {
             let nonce = handle.nonce.clone().unwrap_or_default();
@@ -613,15 +656,16 @@ pub fn await_handle(handle: &mut Handle, timeout: Duration) -> Result<()> {
             let _ = std::fs::remove_file(&pipe);
         }
         _ => {
-            let after = wait_for_stabilization(&handle.pane_id, timeout)?;
+            let (after, m) = wait_for_condition(&handle.pane_id, until, timeout)?;
             handle.diff = Some(compute_diff(&handle.before_snapshot, &after));
             handle.status = "completed".to_string();
+            matched = m;
         }
     }
 
     handle.elapsed = Some(handle.compute_elapsed());
     handle.save()?;
-    Ok(())
+    Ok(matched)
 }
 
 /// Cancel a running async command.
