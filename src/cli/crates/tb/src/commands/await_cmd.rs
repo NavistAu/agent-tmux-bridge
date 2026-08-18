@@ -1,18 +1,28 @@
+use regex::Regex;
 use std::time::Duration;
 use tb_core::capture;
 use tb_core::handle::Handle;
 use tb_core::output::{emit, OutputCtx, RunResponse};
 use tb_core::pane;
 
-pub fn run(handle_id: &str, timeout: u64, ctx: &OutputCtx) {
+pub fn run(handle_id: &str, until: Option<&str>, timeout: u64, ctx: &OutputCtx) {
     let mut handle = match Handle::load(handle_id) {
         Ok(h) => h,
         Err(e) => tb_core::output::print_error(&e.to_string()),
     };
 
-    if let Err(e) = capture::await_handle(&mut handle, Duration::from_secs(timeout)) {
-        tb_core::output::print_error(&e.to_string());
-    }
+    let until_re = match until {
+        Some(pat) => match Regex::new(pat) {
+            Ok(r) => Some(r),
+            Err(e) => tb_core::output::print_error(&format!("invalid --until regex: {e}")),
+        },
+        None => None,
+    };
+
+    let matched = match capture::await_handle(&mut handle, Duration::from_secs(timeout), until_re.as_ref()) {
+        Ok(m) => m,
+        Err(e) => tb_core::output::print_error(&e.to_string()),
+    };
 
     let raw_diff = handle.diff.unwrap_or_default();
     let (diff, redacted_count) = capture::redact_output(&raw_diff);
@@ -45,6 +55,7 @@ pub fn run(handle_id: &str, timeout: u64, ctx: &OutputCtx) {
         exit_code: ec,
         redacted: redacted_count,
         elapsed: handle.elapsed.unwrap_or_default(),
+        matched,
         // `tb await` is not in the guarded set (spec §4 — only send/read/
         // run/start drive or scrape a pane); it reports no peer.
         peer: None,

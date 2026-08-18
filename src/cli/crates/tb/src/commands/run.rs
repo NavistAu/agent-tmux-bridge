@@ -56,6 +56,7 @@ pub fn run(target: &str, command: &str, timeout: u64, force: bool, ctx: &OutputC
         exit_code: result.exit_code,
         redacted: redacted_count,
         elapsed,
+        matched: None,
         peer,
     }, ctx);
 }

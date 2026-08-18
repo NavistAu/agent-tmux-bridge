@@ -35,6 +35,43 @@ fn test_await_blocks_until_completion() {
     );
 }
 
+/// `--until` has no effect on a shell handle (`Integration`/`Sentinel`
+/// strategy) — it already has an exact exit-code signal, unwired to the
+/// regex race. A pattern that never appears anywhere must not make the
+/// await hang or fail; the handle still completes on its own exit code.
+#[test]
+fn test_await_until_ignored_on_shell_handle() {
+    let results = docker_test(&[
+        TestStep::Tcb(&["mark", "test-await-until-shell", "--pane", "$PANE1"]),
+        TestStep::Shell(
+            "HANDLE=$(/usr/local/bin/tb start test-await-until-shell 'sleep 1 && echo shell_done')",
+        ),
+        TestStep::Tcb(&[
+            "await",
+            "$HANDLE",
+            "--until",
+            "NEVER_APPEARS_XYZ_TOKEN",
+            "--timeout",
+            "10",
+            "--format",
+            "json",
+        ]), // [1]
+    ]);
+
+    results[0].assert_success();
+    results[1].assert_success();
+
+    let json = results[1].json();
+    assert_eq!(json["exit_code"], 0);
+    assert!(
+        json.get("matched").is_none(),
+        "matched must be absent — the shell handle completed on its own \
+         exit code, not on the regex: {json}"
+    );
+    let diff = json["diff"].as_str().expect("should have diff field");
+    assert!(diff.contains("shell_done"), "{diff}");
+}
+
 #[test]
 fn test_await_already_completed() {
     let results = docker_test(&[
@@ -162,6 +199,94 @@ fn test_poll_reports_stabilized_true_before_completion() {
         json["stabilized"], true,
         "stabilized should reflect the static rest of the screen even \
          though the spinner line is still changing: {json}"
+    );
+}
+
+/// The established spinner one-liner (`test_run.rs`/`test_watch.rs`'s
+/// `animate_oneliner`) — a daemon thread rewriting one line in place via
+/// `\r`, never via a new line — plus a second daemon thread that prints a
+/// one-shot marker on its own line shortly after. In-place redraw matters
+/// here, not just realism: a thread that *prints new lines* shifts every
+/// row `capture-pane -S -<N>` returns (it captures N lines back from the
+/// current bottom, so the whole window scrolls under it), which can trip
+/// `Stability`'s volatile-line tolerance into excluding most of the screen
+/// and reporting stable regardless of real content — the same failure mode
+/// `--until` exists to route around, but not one this test means to
+/// exercise. A single in-place spinner line is exactly what `Stability`
+/// already handles correctly (tolerated, excluded, everything else static),
+/// so idle-only `wait_for_stabilization` would settle on this pane in well
+/// under 0.5s on its own — too fast a baseline for a marker printed after
+/// 0.5s to prove anything. The marker fires almost immediately (0.05s)
+/// instead, before `Stability` has enough samples (it needs several to
+/// classify the spinner line volatile at all) to declare anything settled,
+/// so `--until` firing here is not a coincidence of timing. The marker text
+/// is built via string concatenation (`'TASK_COMP' + 'LETE'`) so the
+/// literal "TASK_COMPLETE" never appears in the echoed command line itself
+/// — only in the later `print` output — the same split-marker trick
+/// `test_watch.rs` uses and for the same reason: without it the regex
+/// matches the echo instantly, before the thread ever runs.
+fn animate_spinner_with_marker() -> &'static str {
+    "import sys,time,threading,itertools; \
+     threading.Thread(target=lambda: [(sys.stdout.write('\\rspin:%d  ' % n), sys.stdout.flush(), time.sleep(0.03)) for n in itertools.count()], daemon=True).start(); \
+     threading.Thread(target=lambda: (time.sleep(0.05), sys.stdout.write('\\n' + 'TASK_COMP' + 'LETE' + '\\n'), sys.stdout.flush()), daemon=True).start()"
+}
+
+/// Tranche G (`docs/plans/2026-08-19-await-until.md`): a `Diff`-strategy
+/// handle (repl/tui/unknown pane, no exit code) previously had exactly one
+/// completion signal — `wait_for_stabilization`'s idle check — which is
+/// racing the regex here on the same underlying content. The regex check
+/// runs before the idle check on every sample (`wait_for_condition`), so a
+/// marker printed at 0.05s reliably wins that race against a spinner-only
+/// pane's own settle time (which needs multiple samples just to classify
+/// the spinner volatile, several times that long) — proving `matched` is
+/// reported and the response reflects `--until` firing, not idle timing.
+#[test]
+fn test_await_until_completes_on_never_idle_animated_pane() {
+    let start_cmd = format!(
+        "HANDLE=$(/usr/local/bin/tb start await-until-anim \"{}\")",
+        animate_spinner_with_marker()
+    );
+
+    let results = docker_test(&[
+        TestStep::Tcb(&["mark", "await-until-anim", "--pane", "$PANE1"]),
+        // Re-read after the pane changes, or the look-before-touch gate
+        // refuses the `tb start` below and `$HANDLE` comes back empty.
+        TestStep::Shell(
+            "tmux send-keys -t $PANE1 'python3' Enter; sleep 0.8; /usr/local/bin/tb read await-until-anim > /dev/null",
+        ),
+        TestStep::Sleep(800),
+        TestStep::Shell(&start_cmd),
+        TestStep::Tcb(&[
+            "await",
+            "$HANDLE",
+            "--until",
+            "TASK_COMPLETE",
+            "--timeout",
+            "10",
+            "--format",
+            "json",
+        ]), // [1]
+    ]);
+
+    results[0].assert_success();
+    results[1].assert_success();
+    // Generous upper bound (matching the slack `test_run.rs`'s analogous
+    // animated-TUI test needs under this suite's parallel docker load) —
+    // the point of this assertion is "returned well inside the timeout,"
+    // not a tight performance bound.
+    assert!(
+        results[1].elapsed_ms < 9500,
+        "must return via --until, not by exhausting the timeout, took {}ms",
+        results[1].elapsed_ms
+    );
+
+    let json = results[1].json();
+    assert_eq!(json["matched"], "TASK_COMPLETE");
+    assert!(json.get("status").is_none(), "status hidden when completed");
+    let diff = json["diff"].as_str().expect("should have diff field");
+    assert!(
+        diff.contains("TASK_COMPLETE"),
+        "diff should contain the marker line, got: {diff}"
     );
 }
 
