@@ -106,7 +106,7 @@ pub enum TcbError {
     GrantNoClient,
 
     #[error(
-        "the user is not viewing this window, so the confirmation popup would interrupt them without context — grant refused\n       ask the user to switch to the window containing this pane, then request the grant again"
+        "the user never viewed this window, so the confirmation popup was never shown — grant refused\n       the request waits for the user to switch to this window; retry when they are around, or pass a longer --timeout"
     )]
     GrantNotVisible,
 

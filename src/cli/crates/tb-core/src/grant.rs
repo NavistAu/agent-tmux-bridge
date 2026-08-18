@@ -140,7 +140,7 @@ pub fn parse_limit(
 }
 
 /// `30s` / `10m` / `2h` / bare digits (seconds) -> seconds.
-fn parse_duration(spec: &str) -> Result<u64> {
+pub fn parse_duration(spec: &str) -> Result<u64> {
     let spec = spec.trim();
     let (digits, mult) = match spec.chars().last() {
         Some('s') => (&spec[..spec.len() - 1], 1),
@@ -280,19 +280,29 @@ fn generate_code() -> Result<String> {
 /// stdout, or the agent could read it there).
 ///
 /// Refuses when no tmux client is attached: with nowhere to deliver the code,
-/// issuing anyway would mean issuing unchallenged. Also refuses when no
-/// attached client is currently displaying the requesting pane's window: the
-/// human must be looking at the context that is asking, and a popup on some
-/// other window is a contextless interrupt they cannot evaluate.
-pub fn issue_challenge(kind: GrantKind, limit: Limit) -> Result<Pending> {
+/// issuing anyway would mean issuing unchallenged.
+///
+/// The popup must land in front of the human, on a client displaying the
+/// requesting pane's window — anywhere else it is a contextless interrupt
+/// they cannot evaluate. The human may be in another window right now (they
+/// cannot see the agent asking, either), so this blocks, polling until they
+/// switch to the window, and gives up after `wait_secs`.
+pub fn issue_challenge(kind: GrantKind, limit: Limit, wait_secs: u64) -> Result<Pending> {
     if !tmux::has_attached_client()? {
         return Err(TcbError::GrantNoClient);
     }
-    let anchor = crate::scope::anchor().ok_or(TcbError::GrantNotVisible)?;
-    let clients = tmux::clients_showing_pane(&anchor)?;
-    if clients.is_empty() {
-        return Err(TcbError::GrantNotVisible);
-    }
+    let anchor = crate::scope::anchor().ok_or(TcbError::GrantNoClient)?;
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(wait_secs);
+    let clients = loop {
+        let c = tmux::clients_showing_pane(&anchor)?;
+        if !c.is_empty() {
+            break c;
+        }
+        if std::time::Instant::now() >= deadline {
+            return Err(TcbError::GrantNotVisible);
+        }
+        std::thread::sleep(std::time::Duration::from_millis(500));
+    };
     let pending = Pending {
         code: generate_code()?,
         kind,

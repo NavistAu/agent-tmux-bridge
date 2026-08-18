@@ -9,8 +9,9 @@ use tb_core::output::{GrantResponse, OutputCtx, emit};
 use tb_core::scope::ScopeLevel;
 
 /// Ask for a grant. Displays a code on the user's screen; grants nothing.
-pub fn request(kind: GrantKind, limit: Limit, ctx: &OutputCtx) {
-    let pending = match grant::issue_challenge(kind, limit) {
+/// Blocks up to `wait_secs` for the user to be viewing this window first.
+pub fn request(kind: GrantKind, limit: Limit, wait_secs: u64, ctx: &OutputCtx) {
+    let pending = match grant::issue_challenge(kind, limit, wait_secs) {
         Ok(p) => p,
         Err(e) => tb_core::output::print_error(&e.to_string()),
     };
