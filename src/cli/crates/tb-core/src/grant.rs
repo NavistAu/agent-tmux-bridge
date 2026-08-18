@@ -303,9 +303,10 @@ pub fn issue_challenge(kind: GrantKind, limit: Limit) -> Result<Pending> {
     tmux::display_to_client(
         " tb grant ",
         &format!(
-            "Claude is asking for:\n  {what}\n  ({})\n\nConfirmation code:  {}\n(also in the tmux paste buffer: paste with prefix+])\n\nThe code stays valid for 2 minutes after you close this.\nRead it back only if you asked for this.\nPress Enter to close.",
+            "Claude is asking for:\n  {what}\n  ({})\n\nConfirmation code:  {}\n(also in the tmux paste buffer: {})\n\nThe code stays valid for 2 minutes after you close this.\nRead it back only if you asked for this.\nPress Enter to close.",
             describe_limit(&pending.limit),
-            pending.code
+            pending.code,
+            tmux::paste_binding_hint()
         ),
     )?;
     Ok(pending)

@@ -186,13 +186,36 @@ pub fn has_attached_client() -> Result<bool> {
 /// command, so a code containing shell metacharacters cannot escape — the
 /// generated alphabet has none, but the safety should not depend on that.
 /// Push text onto the tmux paste-buffer stack, so the human can paste it with
-/// prefix+]. Deliberately NOT the system clipboard (no `-w`/OSC52): the system
-/// clipboard is agent-readable via `pbpaste`, which would let an agent read a
-/// grant code back; tmux buffers are only reachable via raw tmux, which the
-/// hook denies.
+/// their paste-buffer binding. Deliberately NOT the system clipboard (no
+/// `-w`/OSC52): the system clipboard is agent-readable via `pbpaste`, which
+/// would let an agent read a grant code back; tmux buffers are only reachable
+/// via raw tmux, which the hook denies.
 pub fn set_buffer(text: &str) -> Result<()> {
     tmux_cmd(&["set-buffer", text])?;
     Ok(())
+}
+
+/// The user's actual paste key, phrased for a popup ("prefix + p"). Queries
+/// the live prefix key table rather than assuming tmux's default `]` — config
+/// frameworks (e.g. oh-my-tmux) rebind paste-buffer routinely. Falls back to
+/// naming the command when no prefix-table binding is found.
+pub fn paste_binding_hint() -> String {
+    if let Ok(keys) = tmux_cmd(&["list-keys", "-T", "prefix"]) {
+        for line in keys.lines() {
+            // e.g. `bind-key -T prefix p paste-buffer -p`
+            let mut words = line.split_whitespace();
+            if words.next() != Some("bind-key") {
+                continue;
+            }
+            let rest: Vec<&str> = words.collect();
+            if let Some(pos) = rest.iter().position(|w| *w == "paste-buffer") {
+                if pos >= 1 && rest.get(pos.wrapping_sub(2)).copied() == Some("prefix") {
+                    return format!("paste with prefix + {}", rest[pos - 1]);
+                }
+            }
+        }
+    }
+    "paste it with your tmux paste-buffer binding".to_string()
 }
 
 pub fn display_to_client(title: &str, text: &str) -> Result<()> {
