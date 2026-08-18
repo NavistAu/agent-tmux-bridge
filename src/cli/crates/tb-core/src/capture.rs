@@ -815,6 +815,43 @@ mod tests {
         assert!(diff.is_empty());
     }
 
+    // Regression for the `--until` false-positive fix: `new_lines` is what
+    // scopes `wait_for_condition`'s regex match to content the awaited
+    // command actually produced, excluding whatever was already on screen
+    // (up to `CAPTURE_DEPTH` lines of scrollback) when `before` was
+    // captured. Exercised directly rather than through a docker integration
+    // test because the realistic end-to-end scenario — a `Diff`-strategy
+    // pane that goes idle before genuinely new content appears — is won by
+    // `wait_for_condition`'s own idle-stability predicate as fast as or
+    // faster than a delayed reappearance of the marker can be engineered to
+    // fire, making elapsed-time-based assertions unable to distinguish
+    // "matched the stale line" from "matched the new one" reliably.
+
+    #[test]
+    fn test_new_lines_excludes_content_present_before() {
+        // The finding's exact failure scenario: a build's success line (or
+        // a REPL prompt) already on screen when `before` was captured, and
+        // the command hasn't produced anything new yet (`after == before`).
+        let before = "$ old-build\nBUILD SUCCEEDED\n$ \n";
+        let after = before;
+        assert!(
+            new_lines(before, after).is_empty(),
+            "nothing new was produced — no line should be eligible to match"
+        );
+    }
+
+    #[test]
+    fn test_new_lines_includes_genuinely_new_content() {
+        // The awaited command's own output includes a second, real
+        // occurrence of text that also appeared before it started.
+        let before = "$ old-build\nBUILD SUCCEEDED\n$ \n";
+        let after = "$ old-build\nBUILD SUCCEEDED\n$ new-build\ncompiling...\nBUILD SUCCEEDED\n";
+        assert_eq!(
+            new_lines(before, after),
+            vec!["$ new-build", "compiling...", "BUILD SUCCEEDED"]
+        );
+    }
+
     #[test]
     fn test_redact_output_heuristic_fallback() {
         let text = "key is AKIAIOSFODNN7EXAMPLE";
