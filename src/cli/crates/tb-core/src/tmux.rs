@@ -185,14 +185,24 @@ pub fn has_attached_client() -> Result<bool> {
 /// `cat` against a here-string rather than interpolating `text` into a shell
 /// command, so a code containing shell metacharacters cannot escape — the
 /// generated alphabet has none, but the safety should not depend on that.
+/// Push text onto the tmux paste-buffer stack, so the human can paste it with
+/// prefix+]. Deliberately NOT the system clipboard (no `-w`/OSC52): the system
+/// clipboard is agent-readable via `pbpaste`, which would let an agent read a
+/// grant code back; tmux buffers are only reachable via raw tmux, which the
+/// hook denies.
+pub fn set_buffer(text: &str) -> Result<()> {
+    tmux_cmd(&["set-buffer", text])?;
+    Ok(())
+}
+
 pub fn display_to_client(title: &str, text: &str) -> Result<()> {
     let body = format!("printf '%s\\n' {}; read _", shell_quote(text));
     let popup = tmux_cmd(&[
         "display-popup",
         "-w",
-        "50",
+        "56",
         "-h",
-        "8",
+        "12",
         "-T",
         title,
         "-E",

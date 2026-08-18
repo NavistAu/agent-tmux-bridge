@@ -296,10 +296,14 @@ pub fn issue_challenge(kind: GrantKind, limit: Limit) -> Result<Pending> {
     tmux::set_server_option(OPT_PENDING, &json)?;
 
     let what = pending.kind.command();
+    // Into the tmux paste buffer (never the system clipboard — see set_buffer)
+    // so the human can paste the code instead of memorising it. Best-effort:
+    // the popup alone is a complete delivery, so a buffer failure is not one.
+    let _ = tmux::set_buffer(&pending.code);
     tmux::display_to_client(
         " tb grant ",
         &format!(
-            "Claude is asking for:\n  {what}\n  ({})\n\nConfirmation code:  {}\n\nRead it back only if you asked for this.\nPress Enter to close.",
+            "Claude is asking for:\n  {what}\n  ({})\n\nConfirmation code:  {}\n(also in the tmux paste buffer: paste with prefix+])\n\nThe code stays valid for 2 minutes after you close this.\nRead it back only if you asked for this.\nPress Enter to close.",
             describe_limit(&pending.limit),
             pending.code
         ),
