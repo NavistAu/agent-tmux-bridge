@@ -280,10 +280,18 @@ fn generate_code() -> Result<String> {
 /// stdout, or the agent could read it there).
 ///
 /// Refuses when no tmux client is attached: with nowhere to deliver the code,
-/// issuing anyway would mean issuing unchallenged.
+/// issuing anyway would mean issuing unchallenged. Also refuses when no
+/// attached client is currently displaying the requesting pane's window: the
+/// human must be looking at the context that is asking, and a popup on some
+/// other window is a contextless interrupt they cannot evaluate.
 pub fn issue_challenge(kind: GrantKind, limit: Limit) -> Result<Pending> {
     if !tmux::has_attached_client()? {
         return Err(TcbError::GrantNoClient);
+    }
+    let anchor = crate::scope::anchor().ok_or(TcbError::GrantNotVisible)?;
+    let clients = tmux::clients_showing_pane(&anchor)?;
+    if clients.is_empty() {
+        return Err(TcbError::GrantNotVisible);
     }
     let pending = Pending {
         code: generate_code()?,
@@ -300,15 +308,18 @@ pub fn issue_challenge(kind: GrantKind, limit: Limit) -> Result<Pending> {
     // so the human can paste the code instead of memorising it. Best-effort:
     // the popup alone is a complete delivery, so a buffer failure is not one.
     let _ = tmux::set_buffer(&pending.code);
-    tmux::display_to_client(
-        " tb grant ",
-        &format!(
-            "Claude is asking for:\n  {what}\n  ({})\n\nConfirmation code:  {}\n(also in the tmux paste buffer: {})\n\nThe code stays valid for 2 minutes after you close this.\nRead it back only if you asked for this.\nPress Enter to close.",
-            describe_limit(&pending.limit),
-            pending.code,
-            tmux::paste_binding_hint()
-        ),
-    )?;
+    let text = format!(
+        "Claude is asking for:\n  {what}\n  ({})\n\nConfirmation code:  {}\n(also in the tmux paste buffer: {})\n\nThe code stays valid for 2 minutes after you close this.\nRead it back only if you asked for this.\nPress Enter to close.",
+        describe_limit(&pending.limit),
+        pending.code,
+        tmux::paste_binding_hint()
+    );
+    // Only on clients already viewing this window (checked above), and
+    // spawned rather than awaited — tb returns awaiting-confirmation
+    // immediately instead of wedging until the popup is dismissed.
+    for client in &clients {
+        tmux::display_popup_on_client(client, " tb grant ", &text)?;
+    }
     Ok(pending)
 }
 

@@ -177,14 +177,6 @@ pub fn has_attached_client() -> Result<bool> {
     }
 }
 
-/// Show `text` on the attached client's screen, where the agent cannot read
-/// it back — tb exposes no command that captures a popup or the status line.
-///
-/// Tries `display-popup` first (tmux >= 3.2; stays up until dismissed), and
-/// falls back to a 20-second `display-message` on older tmux. The popup runs
-/// `cat` against a here-string rather than interpolating `text` into a shell
-/// command, so a code containing shell metacharacters cannot escape — the
-/// generated alphabet has none, but the safety should not depend on that.
 /// Push text onto the tmux paste-buffer stack, so the human can paste it with
 /// their paste-buffer binding. Deliberately NOT the system clipboard (no
 /// `-w`/OSC52): the system clipboard is agent-readable via `pbpaste`, which
@@ -208,35 +200,68 @@ pub fn paste_binding_hint() -> String {
                 continue;
             }
             let rest: Vec<&str> = words.collect();
-            if let Some(pos) = rest.iter().position(|w| *w == "paste-buffer") {
-                if pos >= 1 && rest.get(pos.wrapping_sub(2)).copied() == Some("prefix") {
-                    return format!("paste with prefix + {}", rest[pos - 1]);
-                }
+            if let Some(pos) = rest.iter().position(|w| *w == "paste-buffer")
+                && pos >= 1
+                && rest.get(pos.wrapping_sub(2)).copied() == Some("prefix")
+            {
+                return format!("paste with prefix + {}", rest[pos - 1]);
             }
         }
     }
     "paste it with your tmux paste-buffer binding".to_string()
 }
 
-pub fn display_to_client(title: &str, text: &str) -> Result<()> {
+/// Names of the attached clients currently displaying the window that
+/// contains `pane`. Empty when the user is looking elsewhere — a popup shown
+/// then would be a contextless interrupt, so callers should refuse instead.
+///
+/// A tmux client always displays its session's active window, so matching
+/// that window's id against the pane's window id answers "can the user see
+/// the pane asking?".
+pub fn clients_showing_pane(pane: &str) -> Result<Vec<String>> {
+    let win = tmux_cmd(&["display-message", "-t", pane, "-p", "#{window_id}"])?;
+    let win = win.trim().to_string();
+    let clients = tmux_cmd(&["list-clients", "-F", "#{client_name}\t#{window_id}"])?;
+    Ok(clients
+        .lines()
+        .filter_map(|l| {
+            let (name, w) = l.split_once('\t')?;
+            (w == win && !name.is_empty()).then(|| name.to_string())
+        })
+        .collect())
+}
+
+/// Show `text` in a popup on a specific client, where the agent cannot read
+/// it back — tb exposes no command that captures a popup.
+///
+/// The popup is spawned and NOT waited on: `display-popup` blocks until the
+/// popup is dismissed, and tb must return (the requesting agent's turn would
+/// otherwise wedge until a human notices). Requires tmux >= 3.2; on older
+/// tmux the spawned command fails silently inside the server and nothing is
+/// shown.
+pub fn display_popup_on_client(client: &str, title: &str, text: &str) -> Result<()> {
     let body = format!("printf '%s\\n' {}; read _", shell_quote(text));
-    let popup = tmux_cmd(&[
-        "display-popup",
-        "-w",
-        "56",
-        "-h",
-        "12",
-        "-T",
-        title,
-        "-E",
-        "sh",
-        "-c",
-        &body,
-    ]);
-    if popup.is_ok() {
-        return Ok(());
-    }
-    tmux_cmd(&["display-message", "-d", "20000", text])?;
+    Command::new("tmux")
+        .args([
+            "display-popup",
+            "-c",
+            client,
+            "-w",
+            "56",
+            "-h",
+            "12",
+            "-T",
+            title,
+            "-E",
+            "sh",
+            "-c",
+            &body,
+        ])
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .spawn()
+        .map_err(TcbError::Io)?;
     Ok(())
 }
 

@@ -159,6 +159,7 @@ pane 'deploy' is outside your window scope
 
 **You cannot grant yourself anything.** Running `tb grant scope session --for 10m` grants nothing. It puts a six-character confirmation code on the **user's** screen and returns `status=awaiting-confirmation`. You must ask the user to read that code out, then run `tb grant --confirm <CODE>`. There is no command that shows you the code — asking is the only route.
 
+- The popup only appears on a client currently viewing your window. If the user is looking at another window, the request is refused (`grant refused`, not hung) — ask them to switch to your window first, then request again.
 - Every grant needs exactly one bound: `--uses N`, `--for 30m`, or `--until 15:00`.
 - A wrong code clears the pending grant outright. No retries — you start over with a fresh request to the user.
 - With no attached tmux client there is nowhere to show the code, so the request is refused rather than issued unchallenged.
