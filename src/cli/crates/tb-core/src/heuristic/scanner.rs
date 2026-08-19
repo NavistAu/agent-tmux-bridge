@@ -98,14 +98,13 @@ impl HeuristicScanner {
 
         // Check for user override
         let override_path = dirs_path("gitleaks.toml");
-        if let Some(path) = override_path {
-            if let Ok(content) = std::fs::read_to_string(&path) {
+        if let Some(path) = override_path
+            && let Ok(content) = std::fs::read_to_string(&path) {
                 let rules = parse_gitleaks_toml(&content);
                 if !rules.is_empty() {
                     return Self::new(&rules);
                 }
             }
-        }
 
         let rules = parse_gitleaks_toml(DEFAULT_RULES_TOML);
         Self::new(&rules)
@@ -118,11 +117,10 @@ impl HeuristicScanner {
 
         for rule in &self.rules {
             // Keyword pre-filter: skip regex if keywords don't appear
-            if let Some(ref kw) = rule.keyword_matcher {
-                if !kw.is_match(text) {
+            if let Some(ref kw) = rule.keyword_matcher
+                && !kw.is_match(text) {
                     continue;
                 }
-            }
 
             for cap in rule.regex.captures_iter(text) {
                 // Use first capture group if present, otherwise full match
@@ -160,7 +158,7 @@ impl HeuristicScanner {
 
         // Sort by match length descending (longer first), then deduplicate
         let mut sorted: Vec<&ScanMatch> = matches.iter().collect();
-        sorted.sort_by(|a, b| b.matched.len().cmp(&a.matched.len()));
+        sorted.sort_by_key(|b| std::cmp::Reverse(b.matched.len()));
 
         let mut result = text.to_string();
         let mut count: u32 = 0;

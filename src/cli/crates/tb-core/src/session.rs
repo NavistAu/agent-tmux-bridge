@@ -99,11 +99,10 @@ pub fn config_dir() -> PathBuf {
 /// `config_dir` with an injectable env lookup, so the fallback logic is
 /// testable without mutating the real process environment.
 fn config_dir_from(get: impl Fn(&str) -> Option<String>) -> PathBuf {
-    if let Some(dir) = get("CLAUDE_CONFIG_DIR") {
-        if !dir.is_empty() {
+    if let Some(dir) = get("CLAUDE_CONFIG_DIR")
+        && !dir.is_empty() {
             return PathBuf::from(dir);
         }
-    }
     let home = get("HOME").unwrap_or_default();
     PathBuf::from(home).join(".claude")
 }

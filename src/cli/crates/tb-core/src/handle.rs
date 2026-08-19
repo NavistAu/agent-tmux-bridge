@@ -153,11 +153,10 @@ impl Handle {
         for entry in std::fs::read_dir(&dir).map_err(TcbError::Io)? {
             let entry = entry.map_err(TcbError::Io)?;
             let path = entry.path();
-            if path.extension().and_then(|e| e.to_str()) == Some("json") {
-                if let Some(name) = path.file_stem() {
+            if path.extension().and_then(|e| e.to_str()) == Some("json")
+                && let Some(name) = path.file_stem() {
                     ids.push(name.to_string_lossy().to_string());
                 }
-            }
         }
         Ok(ids)
     }

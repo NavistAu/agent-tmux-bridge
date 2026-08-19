@@ -1550,12 +1550,11 @@ where
     T: Render + Serialize,
     W: Write,
 {
-    if ctx.format == Format::Text {
-        if let Some(bare) = response.bare_text() {
+    if ctx.format == Format::Text
+        && let Some(bare) = response.bare_text() {
             writeln!(out, "{bare}").unwrap();
             return Ok(());
         }
-    }
 
     if ctx.report && ctx.format == Format::Csv {
         return Err(EmitError::ReportCsvUnsupported);

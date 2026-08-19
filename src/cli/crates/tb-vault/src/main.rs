@@ -52,14 +52,12 @@ fn get_live_pane_codewords() -> Vec<String> {
         if let Ok(o) = std::process::Command::new("tmux")
             .args(["show-options", "-p", "-t", pane_id, "-v", "@tb_name"])
             .output()
-        {
-            if o.status.success() {
+            && o.status.success() {
                 let cw = String::from_utf8_lossy(&o.stdout).trim().to_string();
                 if !cw.is_empty() {
                     codewords.push(cw);
                 }
             }
-        }
     }
 
     codewords

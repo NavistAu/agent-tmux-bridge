@@ -116,9 +116,9 @@ fn send_read_run_start_refuse_on_agent_pane_without_force() {
     ]);
 
     results[0].assert_success();
-    for i in 1..=4 {
-        results[i].assert_failure();
-        let stderr = &results[i].stderr;
+    for (i, result) in results.iter().enumerate().skip(1) {
+        result.assert_failure();
+        let stderr = &result.stderr;
         assert!(
             stderr.contains("peer-1"),
             "step {i} error should name the peer: {stderr}"

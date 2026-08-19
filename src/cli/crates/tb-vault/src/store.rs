@@ -26,6 +26,12 @@ pub struct SecretStore {
     scanner: HeuristicScanner,
 }
 
+impl Default for SecretStore {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
 impl SecretStore {
     pub fn new() -> Self {
         Self {
@@ -159,7 +165,7 @@ impl SecretStore {
             .filter(|s| !s.value.is_empty())
             .map(|s| (s.value.as_str(), s.name.as_str()))
             .collect();
-        pairs.sort_by(|a, b| b.0.len().cmp(&a.0.len()));
+        pairs.sort_by_key(|b| std::cmp::Reverse(b.0.len()));
 
         let mut result = text.to_string();
         let mut count: u32 = 0;

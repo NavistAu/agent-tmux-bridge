@@ -288,13 +288,11 @@ pub fn sweep() -> Result<()> {
         if path.extension().and_then(|e| e.to_str()) != Some("json") {
             continue;
         }
-        if let Ok(modified) = entry.metadata().and_then(|m| m.modified()) {
-            if let Ok(age) = now.duration_since(modified) {
-                if age.as_secs() > VIEW_TTL_SECS {
+        if let Ok(modified) = entry.metadata().and_then(|m| m.modified())
+            && let Ok(age) = now.duration_since(modified)
+                && age.as_secs() > VIEW_TTL_SECS {
                     let _ = std::fs::remove_file(&path);
                 }
-            }
-        }
     }
     Ok(())
 }

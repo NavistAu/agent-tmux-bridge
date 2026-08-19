@@ -68,13 +68,11 @@ pub fn gc_reports() {
             if !name.starts_with("tb-") || !name.ends_with(".json") {
                 continue;
             }
-            if let Ok(modified) = entry.metadata().and_then(|m| m.modified()) {
-                if let Ok(age) = now.duration_since(modified) {
-                    if age.as_secs() > REPORT_TTL_SECS {
+            if let Ok(modified) = entry.metadata().and_then(|m| m.modified())
+                && let Ok(age) = now.duration_since(modified)
+                    && age.as_secs() > REPORT_TTL_SECS {
                         let _ = std::fs::remove_file(&path);
                     }
-                }
-            }
         }
     }
 }

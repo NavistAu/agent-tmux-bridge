@@ -59,11 +59,10 @@ pub fn find_exit(blob: &str, nonce: &str) -> Option<i32> {
         let (Some(code), Some(n)) = (it.next(), it.next()) else {
             continue;
         };
-        if n == nonce {
-            if let Ok(c) = code.parse::<i32>() {
+        if n == nonce
+            && let Ok(c) = code.parse::<i32>() {
                 return Some(c);
             }
-        }
     }
     None
 }

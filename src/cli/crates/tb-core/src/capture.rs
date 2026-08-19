@@ -77,9 +77,8 @@ fn run_sentinel(
 
     // If the pipe never starts, remove the file we just created (the teardown
     // below only runs after the closure, which we don't reach on this error).
-    tmux::pipe_pane_start(pane, &pipe_file).map_err(|e| {
+    tmux::pipe_pane_start(pane, &pipe_file).inspect_err(|_e| {
         let _ = std::fs::remove_file(Path::new(&pipe_file));
-        e
     })?;
 
     let result = (|| {
@@ -497,9 +496,8 @@ pub fn start_command(pane: &PaneId, pane_name: Option<&str>, cmd: &str) -> Resul
             let wrapped = sentinel::build_sentinel(cmd, syntax, &nonce)?;
             // On pipe failure remove the temp file and propagate, so we never
             // persist a Sentinel handle pointing at a pipe that never started.
-            tmux::pipe_pane_start(pane, &pipe_file).map_err(|e| {
+            tmux::pipe_pane_start(pane, &pipe_file).inspect_err(|_e| {
                 let _ = std::fs::remove_file(Path::new(&pipe_file));
-                e
             })?;
             tmux::send_keys(pane, &wrapped, true)?;
             tmux::send_enter(pane)?;
@@ -703,13 +701,12 @@ pub fn cancel_handle(handle: &mut Handle) -> Result<()> {
         return Ok(());
     }
 
-    if handle.capture_strategy == CaptureStrategy::Integration {
-        if let Some(ref nonce) = handle.nonce {
+    if handle.capture_strategy == CaptureStrategy::Integration
+        && let Some(ref nonce) = handle.nonce {
             let _ = tmux::unset_pane_option(&handle.pane_id, &format!("@tb_done_{nonce}"));
             let _ = tmux::unset_pane_option(&handle.pane_id, &format!("@tb_exit_{nonce}"));
             let _ = tmux::unset_pane_option(&handle.pane_id, "@tb_pending");
         }
-    }
 
     if handle.capture_strategy == CaptureStrategy::Sentinel {
         let _ = tmux::pipe_pane_stop(&handle.pane_id);
@@ -772,7 +769,7 @@ pub fn redact_output(text: &str) -> (String, u32) {
 fn heuristic_only_redact(text: &str) -> (String, u32) {
     use std::sync::LazyLock;
     static SCANNER: LazyLock<crate::heuristic::HeuristicScanner> =
-        LazyLock::new(|| crate::heuristic::HeuristicScanner::from_defaults());
+        LazyLock::new(crate::heuristic::HeuristicScanner::from_defaults);
     SCANNER.redact(text)
 }
 
