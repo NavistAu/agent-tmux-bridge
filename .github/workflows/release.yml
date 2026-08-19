@@ -91,9 +91,23 @@ jobs:
         with:
           workspaces: src/cli
 
-      - name: cargo test (unit + non-docker integration)
+      # The integration suite (test_agent_pane, test_async, test_freshness,
+      # test_scope — not only the tmux-assumptions probes) runs against these
+      # locally-built docker fixtures; without them nearly every integration
+      # test fails on a bare runner. Same step as ci.yml.
+      - name: Build tmux-assumptions Docker test images
+        working-directory: tests/tmux-assumptions
+        run: |
+          docker build -q -t tb-test-base -f Dockerfile.base .
+          for dockerfile in Dockerfile.*; do
+            name="${dockerfile#Dockerfile.}"
+            [[ "$name" == "base" ]] && continue
+            docker build -q -t "tb-test-$name" -f "$dockerfile" .
+          done
+
+      - name: cargo test
         working-directory: src/cli
-        run: "cargo test -- --skip test_tmux_assumptions:: --skip test_run_against_animated_tui_completes"
+        run: cargo test -- --skip test_run_against_animated_tui_completes
 
   build:
     needs: [gate, verify]
