@@ -93,7 +93,7 @@ fn ensure_linux_binaries() {
                 "-v",
                 &format!("{}:/output", out_dir.display()),
                 // Use a Rust image matching our toolchain
-                "rust:1.86",
+                "rust:1.90",
                 "bash",
                 "-c",
                 // Build both binaries; copy to /output
