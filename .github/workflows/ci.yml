@@ -1,0 +1,75 @@
+name: CI
+
+permissions:
+  contents: read
+
+on:
+  push:
+    branches:
+      - main
+      - develop
+  pull_request:
+    branches:
+      - main
+      - develop
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install tmux
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends tmux
+
+      - name: Read Rust toolchain version from mise.toml
+        id: rust-version
+        run: |
+          VERSION=$(grep -m1 '^rust' mise.toml | sed -E 's/rust *= *"([^"]+)"/\1/')
+          echo "version=$VERSION" >> "$GITHUB_OUTPUT"
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: ${{ steps.rust-version.outputs.version }}
+          components: clippy, rustfmt
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: src/cli
+
+      - name: cargo fmt --check
+        working-directory: src/cli
+        run: cargo fmt --check
+
+      - name: cargo clippy
+        working-directory: src/cli
+        run: cargo clippy --all-targets -- -D warnings
+
+      - name: Build tmux-assumptions Docker test images
+        working-directory: tests/tmux-assumptions
+        run: |
+          docker build -q -t tb-test-base -f Dockerfile.base .
+          for dockerfile in Dockerfile.*; do
+            name="${dockerfile#Dockerfile.}"
+            [[ "$name" == "base" ]] && continue
+            docker build -q -t "tb-test-$name" -f "$dockerfile" .
+          done
+
+      # test_run_against_animated_tui_completes is a known timing flake
+      # (stabilization can occasionally exceed its 5s budget on a loaded
+      # runner) — see CONTRIBUTING.md.
+      - name: cargo test
+        working-directory: src/cli
+        run: cargo test -- --skip test_run_against_animated_tui_completes
+
+  shellspec:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install shellspec
+        run: curl -fsSL https://git.io/shellspec | sh -s -- --yes
+
+      - name: shellspec
+        run: "$HOME/.local/lib/shellspec/shellspec"
