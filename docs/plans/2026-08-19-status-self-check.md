@@ -116,10 +116,17 @@ are level-0 instead of the level-3 default every other response uses.
   separates the matching logic from the real filesystem check.
 
 `commands::status::run` gains an `is_self: bool` parameter. `main.rs`
-computes it from `target.is_none()` *before* calling
-`resolve_target_or_current` (which, for the no-target case, still resolves
-the current pane's codeword as it does today — self-check does not change
-that path or its failure mode when the current pane isn't marked). When
+computes it from `target.is_none()` *before* resolving a target.
+
+**Revised** (post-review): the no-target case originally still went through
+`resolve_target_or_current`, which hard-errors when the current pane has no
+`@tb_name` mark — gating the self-check behind pane marking, which directly
+contradicts the Model section above. Fixed via `mark::resolve_self_target`:
+prefer the mark when one exists (unchanged), but when the current pane is
+real and simply unmarked, fall back to its raw stable id with
+`pane::resolve_target` forced open rather than erroring, so the self-check
+still runs. Only "no current pane at all" (tb not running inside tmux)
+still hard-errors — there is truly nothing to report either way. When
 `is_self`, `status::run` calls `session::self_pid()` and, if it resolves,
 `session::self_messaging_health`, and carries the result into
 `StatusResponse`'s two new optional fields.

@@ -161,3 +161,28 @@ pub(crate) fn resolve_target_or_current(target: Option<&str>) -> String {
         },
     }
 }
+
+/// Resolve `tb status`'s bare (self) invocation to a `pane::resolve_target`
+/// target string, plus whether resolution must be forced open.
+///
+/// `docs/plans/2026-08-19-status-self-check.md`'s self-check "has nothing
+/// to do with which pane was targeted" — it's keyed by `$CLAUDE_PID`, not
+/// by pane marking — so unlike `resolve_target_or_current` this must not
+/// hard-error just because the current pane has no `@tb_name` mark yet.
+/// Prefer the mark when one exists (unchanged, unforced lookup); when the
+/// pane is real but unmarked, fall back to its raw stable id with
+/// resolution forced open so `pane::resolve_target` still succeeds (with a
+/// minimal/`Unknown`-kind `PaneInfo`) and the self-check gets to run. Still
+/// exits via `print_error` when there is no current pane at all — tb not
+/// running inside tmux has nothing to report either way.
+pub(crate) fn resolve_self_target(force: bool) -> (String, bool) {
+    match current_pane_codeword() {
+        Some(cw) => (cw, force),
+        None => match current_pane_id() {
+            Some(pane_id) => (pane_id.as_str().to_string(), true),
+            None => tb_core::output::print_error(
+                "no target given and $TMUX_PANE is not set — are you inside tmux?",
+            ),
+        },
+    }
+}

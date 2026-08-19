@@ -440,11 +440,19 @@ fn main() {
         Commands::Status { target } => {
             // Captured before resolution: a bare `tb status` (no explicit
             // target) is the "self" invocation the self-check runs on —
-            // see docs/plans/2026-08-19-status-self-check.md.
+            // see docs/plans/2026-08-19-status-self-check.md. The
+            // self-check "has nothing to do with which pane was targeted",
+            // so unlike every other command this must not hard-error just
+            // because the current pane isn't `tb mark`ed yet —
+            // `resolve_self_target` falls back to the raw pane id (forced)
+            // instead of `resolve_target_or_current`'s unconditional error.
             let is_self = target.is_none();
-            let target = resolve_target_or_current(target.as_deref());
+            let (target, force) = match target {
+                Some(t) => (t, cli.force),
+                None => commands::mark::resolve_self_target(cli.force),
+            };
             let ctx = output_ctx(cli.format, cli.plain, cli.v, cli.verbose, cli.report, false);
-            commands::status::run(&target, cli.force, is_self, &ctx)
+            commands::status::run(&target, force, is_self, &ctx)
         }
         Commands::Send {
             target,
