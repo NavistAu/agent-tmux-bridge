@@ -2,16 +2,12 @@
 set -euo pipefail
 
 # ensure-binary.sh — SessionStart hook for tmux-bridge
-# Installs/updates the tb and tb-vault binaries from this repo's own GitHub
-# Releases. Floats to the highest available patch of plugin.json's
-# major.minor (git ls-remote --tags), checked at most once/day, with an
-# optional gh attestation verify tier. Never fails session start: any
-# problem here just means tb is unavailable this session, retried next time.
-#
-# Mirrors the ensure-binary.sh convention from claude-stenographer (REPO,
-# floating-version discovery, once/day throttle, warn-not-fail, attestation)
-# adapted for two binaries and this repo's plain tar.gz release artifacts
-# rather than a cargo-dist-generated installer script.
+# Installs/updates the tb and tb-vault binaries using their per-release,
+# checksum-verified installers (tb-installer.sh, tb-vault-installer.sh,
+# published alongside each GitHub release). Floats to the highest available
+# patch of plugin.json's major.minor, checked at most once/day. Never fails
+# session start: any problem here just means tb/tb-vault are unavailable
+# this session, retried next time.
 
 PLUGIN_ROOT="${CLAUDE_PLUGIN_ROOT}"
 DATA_DIR="${CLAUDE_PLUGIN_DATA}"
@@ -28,14 +24,6 @@ mkdir -p "$BIN_DIR"
 
 PLUGIN_VERSION=$(python3 -c "import json; print(json.load(open('${PLUGIN_ROOT}/.claude-plugin/plugin.json'))['version'])" 2>/dev/null) \
   || { warn "could not read version from plugin.json"; exit 0; }
-
-# Check local dev version file first (gitignored, manually created)
-LOCAL_VERSION_FILE="${PLUGIN_ROOT}/data/.binary-version"
-if [[ -f "$LOCAL_VERSION_FILE" ]] && [[ "$(cat "$LOCAL_VERSION_FILE")" == "$PLUGIN_VERSION" ]] \
-  && [[ -x "${BIN_DIR}/tb" ]] && [[ -x "${BIN_DIR}/tb-vault" ]]; then
-  exit 0
-fi
-
 MAJOR_MINOR="${PLUGIN_VERSION%.*}"
 MAJOR_MINOR_RE=$(printf '%s' "$MAJOR_MINOR" | sed 's/\./\\./g')
 
@@ -50,7 +38,7 @@ else
   LATEST=$(GIT_TERMINAL_PROMPT=0 timeout 10 git ls-remote --tags \
       "https://github.com/${REPO}.git" "v${MAJOR_MINOR}.*" 2>/dev/null \
     | grep -v '\^{}' \
-    | sed -n "s#.*refs/tags/\\(v${MAJOR_MINOR_RE}[.0-9a-zA-Z.-]*\\)\$#\\1#p" \
+    | sed -n "s#.*refs/tags/\\(v${MAJOR_MINOR_RE}\\.[0-9][0-9]*\\)\$#\\1#p" \
     | sort -V | tail -1) || LATEST=""
   if [ -n "$LATEST" ]; then
     RESOLVED="${LATEST#v}"
@@ -69,39 +57,38 @@ if [ -x "${BIN_DIR}/tb" ] && [ -x "${BIN_DIR}/tb-vault" ] && [ "$INSTALLED" = "$
   exit 0
 fi
 
-# Map host to this repo's release target triple
-case "$(uname -s)-$(uname -m)" in
-  Darwin-arm64) TARGET="aarch64-apple-darwin" ;;
-  Darwin-x86_64) TARGET="x86_64-apple-darwin" ;;
-  Linux-x86_64) TARGET="x86_64-unknown-linux-gnu" ;;
-  Linux-aarch64|Linux-arm64) TARGET="aarch64-unknown-linux-gnu" ;;
-  *) warn "unsupported platform $(uname -s)-$(uname -m)"; exit 0 ;;
-esac
-
 TMP=$(mktemp -d) || { warn "could not create a temp dir"; exit 0; }
 trap 'rm -rf "$TMP"' EXIT
 
-for BINARY in tb tb-vault; do
-  ASSET="${BINARY}-${TARGET}.tar.gz"
-  URL="https://github.com/${REPO}/releases/download/v${RESOLVED}/${ASSET}"
-  if ! curl -fsSL --proto '=https' --tlsv1.2 --connect-timeout 10 -m 60 "$URL" -o "${TMP}/${ASSET}"; then
-    warn "download of ${ASSET} v${RESOLVED} failed"
+for SPEC in "tb:TB" "tb-vault:TB_VAULT"; do
+  BINARY="${SPEC%%:*}"
+  ENV_PREFIX="${SPEC##*:}"
+  INSTALLER="${BINARY}-installer.sh"
+
+  INSTALLER_URL="https://github.com/${REPO}/releases/download/v${RESOLVED}/${INSTALLER}"
+  if ! curl -fsSL --proto '=https' --tlsv1.2 --connect-timeout 10 -m 30 "$INSTALLER_URL" -o "${TMP}/${INSTALLER}"; then
+    warn "download of ${INSTALLER} v${RESOLVED} failed"
     exit 0
   fi
 
   if command -v gh >/dev/null 2>&1; then
-    ATTEST_OUT=$(gh attestation verify "${TMP}/${ASSET}" --repo "$REPO" 2>&1) && ATTEST_RC=0 || ATTEST_RC=$?
+    ATTEST_OUT=$(gh attestation verify "${TMP}/${INSTALLER}" --repo "$REPO" 2>&1) && ATTEST_RC=0 || ATTEST_RC=$?
     if [ "$ATTEST_RC" -ne 0 ] && printf '%s' "$ATTEST_OUT" | grep -qi "does not match\|digest mismatch"; then
-      warn "attestation verification reported ${ASSET} v${RESOLVED} does not match its signed digest"
+      warn "attestation verification reported ${INSTALLER} v${RESOLVED} does not match its signed digest"
       exit 0
     fi
     # Any other outcome (no attestations published, rate-limited, gh not
     # authenticated, ...) is inconclusive, not a tamper signal — proceed.
   fi
 
-  tar xzf "${TMP}/${ASSET}" -C "$TMP" "$BINARY"
-  mv "${TMP}/${BINARY}" "${BIN_DIR}/${BINARY}"
-  chmod 755 "${BIN_DIR}/${BINARY}"
+  # <PREFIX>_INSTALL_DIR is a PREFIX, not the final bin dir — dist's
+  # generated installer appends /bin itself. Pass ${DATA_DIR}, never
+  # ${DATA_DIR}/bin, or binaries land one directory too deep.
+  if ! env "${ENV_PREFIX}_INSTALL_DIR=${DATA_DIR}" "${ENV_PREFIX}_NO_MODIFY_PATH=1" "${ENV_PREFIX}_PRINT_QUIET=1" \
+      bash "${TMP}/${INSTALLER}"; then
+    warn "${INSTALLER} v${RESOLVED} failed"
+    exit 0
+  fi
 done
 
 echo "$RESOLVED" > "$VERSION_FILE"

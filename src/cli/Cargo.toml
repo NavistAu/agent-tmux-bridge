@@ -7,6 +7,12 @@ members = [
 ]
 
 [workspace.package]
-version = "2.0.0-alpha.1"
+version = "2.0.0"
 edition = "2024"
 license = "AGPL-3.0-only"
+repository = "https://github.com/navistau/claude-tmux-bridge"
+
+# The profile that 'dist' will build with
+[profile.dist]
+inherits = "release"
+lto = "thin"

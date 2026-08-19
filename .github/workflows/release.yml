@@ -14,6 +14,11 @@ on:
 permissions:
   contents: read
 
+env:
+  # Pinned cargo-dist version. Keep in sync with dist-workspace.toml's
+  # cargo-dist-version.
+  DIST_VERSION: 0.32.0
+
 jobs:
   gate:
     runs-on: ubuntu-latest
@@ -27,8 +32,8 @@ jobs:
         id: version
         run: |
           V=$(cat VERSION)
-          if ! [[ "$V" =~ ^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$ ]]; then
-            echo "VERSION '$V' is not valid semver (X.Y.Z or X.Y.Z-prerelease)"
+          if ! [[ "$V" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            echo "VERSION '$V' is not valid semver (X.Y.Z)"
             exit 1
           fi
           echo "version=$V" >> "$GITHUB_OUTPUT"
@@ -45,6 +50,12 @@ jobs:
           CARGO_V=$(grep -m1 '^version' src/cli/Cargo.toml | sed -E 's/version *= *"([^"]+)"/\1/')
           PLUGIN_V=$(python3 -c "import json;print(json.load(open('plugin/.claude-plugin/plugin.json'))['version'])")
           [ "$V" = "$CARGO_V" ] && [ "$V" = "$PLUGIN_V" ] || { echo "version drift: VERSION=$V src/cli/Cargo.toml=$CARGO_V plugin.json=$PLUGIN_V"; exit 1; }
+
+      - name: Check DIST_VERSION matches dist-workspace.toml
+        run: |
+          WORKFLOW_V="${{ env.DIST_VERSION }}"
+          CONFIG_V=$(grep -m1 '^cargo-dist-version' dist-workspace.toml | sed -E 's/cargo-dist-version *= *"([^"]+)"/\1/')
+          [ "$WORKFLOW_V" = "$CONFIG_V" ] || { echo "dist version drift: workflow DIST_VERSION=$WORKFLOW_V dist-workspace.toml cargo-dist-version=$CONFIG_V"; exit 1; }
 
       - name: Check tag does not already exist
         if: github.event.inputs.force != 'true'
@@ -96,7 +107,7 @@ jobs:
           - target: x86_64-unknown-linux-gnu
             os: ubuntu-latest
           - target: aarch64-unknown-linux-gnu
-            os: ubuntu-latest
+            os: ubuntu-24.04-arm   # native build — dist's default aarch64-linux runner (22.04) has an older glibc
 
     runs-on: ${{ matrix.os }}
 
@@ -114,31 +125,23 @@ jobs:
           workspaces: src/cli
           key: ${{ matrix.target }}
 
-      - name: Install cross-compilation tools (Linux ARM64)
-        if: matrix.target == 'aarch64-unknown-linux-gnu'
+      - name: Install dist
+        shell: bash
+        run: "curl --proto '=https' --tlsv1.2 -LsSf \"https://github.com/axodotdev/cargo-dist/releases/download/v${DIST_VERSION}/cargo-dist-installer.sh\" | sh"
+
+      - name: Build local artifacts
         run: |
-          sudo apt-get update
-          sudo apt-get install -y gcc-aarch64-linux-gnu
-          echo "CARGO_TARGET_AARCH64_UNKNOWN_LINUX_GNU_LINKER=aarch64-linux-gnu-gcc" >> "$GITHUB_ENV"
+          dist build --tag=v${{ needs.gate.outputs.version }} --output-format=json --artifacts=local --target=${{ matrix.target }} > dist-manifest.json
+          cp dist-manifest.json target/distrib/${{ matrix.target }}-dist-manifest.json
 
-      - name: Build release binaries
-        working-directory: src/cli
-        run: cargo build --release --target ${{ matrix.target }}
-
-      - name: Package binaries
-        run: |
-          mkdir -p dist
-          for bin in tb tb-vault; do
-            cp src/cli/target/${{ matrix.target }}/release/$bin dist/
-            tar czf dist/$bin-${{ matrix.target }}.tar.gz -C dist $bin
-            rm dist/$bin
-          done
-
-      - name: Upload build artifacts
+      - name: Upload build artifact
         uses: actions/upload-artifact@v4
         with:
           name: tb-${{ matrix.target }}
-          path: dist/*.tar.gz
+          path: |
+            target/distrib/*.tar.xz
+            target/distrib/*.tar.xz.sha256
+            target/distrib/*-dist-manifest.json
 
   publish:
     needs: [gate, build]
@@ -153,8 +156,18 @@ jobs:
       - name: Download build artifacts
         uses: actions/download-artifact@v4
         with:
-          path: dist
+          path: target/distrib
           merge-multiple: true
+
+      - name: Install dist
+        shell: bash
+        run: "curl --proto '=https' --tlsv1.2 -LsSf \"https://github.com/axodotdev/cargo-dist/releases/download/v${DIST_VERSION}/cargo-dist-installer.sh\" | sh"
+
+      - name: Build global artifacts (installers.sh)
+        run: dist build --tag=v${{ needs.gate.outputs.version }} --output-format=json --artifacts=global > dist-manifest.json
+
+      - name: Remove internal dist manifests from release assets
+        run: rm -f target/distrib/*-dist-manifest.json
 
       - name: Create and push tag
         env:
@@ -172,13 +185,17 @@ jobs:
           fi
 
       - name: Attest build provenance
+        if: ${{ !github.event.repository.private }}
         uses: actions/attest-build-provenance@v4
         with:
-          subject-path: dist/*.tar.gz
+          subject-path: |
+            target/distrib/*.tar.xz
+            target/distrib/tb-installer.sh
+            target/distrib/tb-vault-installer.sh
 
       - name: Create release
         uses: softprops/action-gh-release@v2
         with:
           tag_name: v${{ needs.gate.outputs.version }}
           generate_release_notes: true
-          files: dist/*.tar.gz
+          files: target/distrib/*

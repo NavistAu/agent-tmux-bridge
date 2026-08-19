@@ -12,7 +12,7 @@ allowed to reach or do.
 
 ## [Unreleased]
 
-## [2.0.0-alpha.1] - 2026-08-19
+## [2.0.0] - 2026-08-19
 
 First public release.
 
