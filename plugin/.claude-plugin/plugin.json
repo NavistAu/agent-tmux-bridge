@@ -1,10 +1,12 @@
 {
   "name": "claude-tmux-bridge",
-  "version": "6.2.0",
+  "version": "2.0.0-alpha.1",
   "description": "Work alongside users in their tmux sessions — shared workspace for SSH, REPLs, builds, and interactive terminals",
   "author": {
-    "name": "navistau"
+    "name": "Joshua Hogendorn"
   },
+  "license": "AGPL-3.0-only",
+  "keywords": ["claude-code", "claude-code-plugin", "claude", "rust", "tmux", "ssh", "terminal"],
   "hooks": {
     "SessionStart": [
       {
