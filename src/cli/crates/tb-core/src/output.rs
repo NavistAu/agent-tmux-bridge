@@ -412,6 +412,17 @@ pub struct StatusResponse {
     /// place), so there is no bypass to gate on.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub peer: Option<Session>,
+    /// `tb status` self-check (docs/plans/2026-08-19-status-self-check.md):
+    /// `"ok"` / `"unregistered"` / `"unbound"`, or `None` when the check
+    /// didn't run at all — either this isn't the bare (self) `tb status`
+    /// path, or `$CLAUDE_PID` wasn't set. Populated by
+    /// `session::self_messaging_health`'s `MessagingHealth::as_str()`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub self_messaging: Option<String>,
+    /// Operator-facing explanation, present only when `self_messaging` is
+    /// one of the two unhealthy values — `MessagingHealth::warning()`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub self_warning: Option<String>,
 }
 
 /// Level 0: `kind`, `host`, `cwd`, `ssh_target`, `vault_running` (spec §2).
@@ -441,6 +452,12 @@ pub struct StatusResponse {
 /// in `json_out`, a repeated line in text). The five fields are pushed
 /// directly instead. No `name`/`stable_id` even at level 3 — the caller
 /// already named this pane in the command, same reasoning as `read`/`send`.
+///
+/// `self_messaging`/`self_warning` are level-0 scalars too, omitted (not
+/// nulled) when the self-check didn't run — same "omit rather than null"
+/// choice `peer_waiting_for` makes, for the same reason: there is no
+/// table-row shape to keep consistent here, so "didn't run" and "nothing to
+/// report" collapse to the same missing key.
 impl Render for StatusResponse {
     fn scalars(&self, level: u8) -> Vec<(&'static str, Scalar)> {
         let mut scalars = vec![
@@ -450,6 +467,12 @@ impl Render for StatusResponse {
             ("ssh_target", opt_cell(&self.ssh_target)),
             ("vault_running", Scalar::Bool(self.vault_running)),
         ];
+        if let Some(messaging) = &self.self_messaging {
+            scalars.push(("self_messaging", Scalar::Str(messaging.clone())));
+        }
+        if let Some(warning) = &self.self_warning {
+            scalars.push(("self_warning", Scalar::Str(warning.clone())));
+        }
         extend_peer(&mut scalars, &self.peer, level);
         if level >= 1 {
             scalars.push((
@@ -2495,6 +2518,8 @@ mod tests {
             vault_running,
             secrets_available: secrets.iter().map(|s| s.to_string()).collect(),
             peer: None,
+            self_messaging: None,
+            self_warning: None,
         }
     }
 
@@ -2595,6 +2620,59 @@ mod tests {
         assert!(
             value.get("name").is_none() && value.get("stable_id").is_none(),
             "status never echoes pane identity: {value}"
+        );
+    }
+
+    #[test]
+    fn status_self_check_absent_when_not_run() {
+        let mut resp = sample_status(None, &[], false);
+        resp.self_messaging = None;
+        resp.self_warning = None;
+        for level in 0..=3 {
+            let json = crate::render::json_out::json_out(&resp, level);
+            let value: serde_json::Value = serde_json::from_str(&json).unwrap();
+            assert!(
+                value.get("self_messaging").is_none() && value.get("self_warning").is_none(),
+                "self-check fields must be absent, not null, when the check didn't run, level {level}: {value}"
+            );
+        }
+    }
+
+    #[test]
+    fn status_self_check_ok_has_no_warning() {
+        let mut resp = sample_status(None, &[], false);
+        resp.self_messaging = Some("ok".to_string());
+        let json = crate::render::json_out::json_out(&resp, 0);
+        let value: serde_json::Value = serde_json::from_str(&json).unwrap();
+        assert_eq!(value["self_messaging"], "ok");
+        assert!(
+            value.get("self_warning").is_none(),
+            "a healthy self-check must not carry a warning: {value}"
+        );
+    }
+
+    #[test]
+    fn status_self_check_unregistered_carries_warning_at_level0() {
+        let mut resp = sample_status(None, &[], false);
+        resp.self_messaging = Some("unregistered".to_string());
+        resp.self_warning = Some("this session has no entry".to_string());
+        let json = crate::render::json_out::json_out(&resp, 0);
+        let value: serde_json::Value = serde_json::from_str(&json).unwrap();
+        assert_eq!(value["self_messaging"], "unregistered");
+        assert_eq!(value["self_warning"], "this session has no entry");
+    }
+
+    #[test]
+    fn status_self_check_unbound_carries_warning_at_level0() {
+        let mut resp = sample_status(None, &[], false);
+        resp.self_messaging = Some("unbound".to_string());
+        resp.self_warning = Some("registered but its messaging socket is missing".to_string());
+        let json = crate::render::json_out::json_out(&resp, 0);
+        let value: serde_json::Value = serde_json::from_str(&json).unwrap();
+        assert_eq!(value["self_messaging"], "unbound");
+        assert_eq!(
+            value["self_warning"],
+            "registered but its messaging socket is missing"
         );
     }
 

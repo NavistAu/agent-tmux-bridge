@@ -438,9 +438,13 @@ fn main() {
             commands::find::run(&pattern, &ctx)
         }
         Commands::Status { target } => {
+            // Captured before resolution: a bare `tb status` (no explicit
+            // target) is the "self" invocation the self-check runs on —
+            // see docs/plans/2026-08-19-status-self-check.md.
+            let is_self = target.is_none();
             let target = resolve_target_or_current(target.as_deref());
             let ctx = output_ctx(cli.format, cli.plain, cli.v, cli.verbose, cli.report, false);
-            commands::status::run(&target, cli.force, &ctx)
+            commands::status::run(&target, cli.force, is_self, &ctx)
         }
         Commands::Send {
             target,
