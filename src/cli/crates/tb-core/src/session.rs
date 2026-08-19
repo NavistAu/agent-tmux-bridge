@@ -292,6 +292,106 @@ fn resolve_transcript_in(session_id: &str, projects_dir: &Path) -> Option<PathBu
     None
 }
 
+/// Cross-session-messaging health of the calling Claude Code session's own
+/// registry entry — `tb status`'s self-check (see
+/// `docs/plans/2026-08-19-status-self-check.md`). Distinguishes the two ways
+/// a session can be broken for messaging, both fixed only by a restart of
+/// `claude`:
+///
+/// - `Unregistered`: no `<pid>.json` for this session's own pid at all — the
+///   session is invisible to peers' `ListAgents`/`SendMessage`.
+/// - `Unbound`: the entry exists but its `messagingSocketPath` is missing,
+///   or doesn't name a bound socket on disk — the session can send but
+///   never receive.
+///
+/// This is a different question from `resolve_peer`'s reachability check:
+/// that answers "can I reach *this pane*", scanning by the `tmux` field;
+/// this answers "is *my own* session healthy", looked up by pid. A session
+/// with no working inbox may also have no `tmux` field a pane-keyed scan
+/// could ever match, so the two checks can't be unified into one lookup.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum MessagingHealth {
+    Ok,
+    Unregistered,
+    Unbound,
+}
+
+impl MessagingHealth {
+    /// The scalar value `tb status` reports as `self_messaging`.
+    pub fn as_str(&self) -> &'static str {
+        match self {
+            MessagingHealth::Ok => "ok",
+            MessagingHealth::Unregistered => "unregistered",
+            MessagingHealth::Unbound => "unbound",
+        }
+    }
+
+    /// Operator-facing explanation for `self_warning`. `None` for `Ok` —
+    /// health is reported via `self_messaging` alone; there is nothing to
+    /// warn about.
+    pub fn warning(&self) -> Option<&'static str> {
+        match self {
+            MessagingHealth::Ok => None,
+            MessagingHealth::Unregistered => Some(
+                "this session has no entry in the Claude Code session registry — \
+                 it is invisible to peers' ListAgents/SendMessage; restarting claude fixes it",
+            ),
+            MessagingHealth::Unbound => Some(
+                "this session is registered but its messaging socket is missing or \
+                 unbound — it can send but never receive cross-session messages; \
+                 restarting claude fixes it",
+            ),
+        }
+    }
+}
+
+/// `$CLAUDE_PID` when set and non-empty — the pid Claude Code sets in every
+/// subprocess environment for the session that spawned it, the same
+/// category of affordance `$TMUX_PANE`/`$CLAUDE_CONFIG_DIR` already are
+/// elsewhere in this module. `None` means either tb isn't running inside a
+/// Claude Code session at all, or the running version predates this env
+/// var — either way there is no self to check, so callers should skip the
+/// self-check entirely rather than reporting it broken.
+pub fn self_pid() -> Option<String> {
+    self_pid_from(|key| std::env::var(key).ok())
+}
+
+/// Core of `self_pid`, with the env lookup injectable — mirrors
+/// `config_dir_from`.
+fn self_pid_from(get: impl Fn(&str) -> Option<String>) -> Option<String> {
+    get("CLAUDE_PID").filter(|s| !s.is_empty())
+}
+
+/// Check `pid`'s own registry entry under the real `$CLAUDE_CONFIG_DIR`/
+/// `~/.claude` sessions directory.
+pub fn self_messaging_health(pid: &str) -> MessagingHealth {
+    self_messaging_health_in(pid, &config_dir().join("sessions"), is_bound_socket)
+}
+
+/// Core of `self_messaging_health`, with the sessions directory and socket
+/// check both injectable (mirrors `resolve_in_dir`/
+/// `resolve_in_dir_with_socket_check`) so it is unit-testable against
+/// fixture directories without touching the real filesystem or env.
+fn self_messaging_health_in(
+    pid: &str,
+    sessions_dir: &Path,
+    socket_exists: impl Fn(&Path) -> bool,
+) -> MessagingHealth {
+    let Ok(text) = std::fs::read_to_string(sessions_dir.join(format!("{pid}.json"))) else {
+        return MessagingHealth::Unregistered;
+    };
+    // The file exists, so this is a registration problem at worst, never
+    // "unregistered" — malformed JSON or a missing `messagingSocketPath`
+    // both mean the socket can't be confirmed, i.e. unbound.
+    let socket_path = serde_json::from_str::<RegistryEntry>(&text)
+        .ok()
+        .and_then(|entry| entry.messaging_socket_path);
+    match socket_path {
+        Some(path) if socket_exists(Path::new(&path)) => MessagingHealth::Ok,
+        _ => MessagingHealth::Unbound,
+    }
+}
+
 /// Outcome of `guard_agent_pane` when it does not refuse: either no peer was
 /// resolved at all (command proceeds exactly as before this tranche), or a
 /// peer resolved but `--force` bypassed the guard (command proceeds, and
@@ -1017,6 +1117,139 @@ mod tests {
                 GuardOutcome::NoPeer => panic!("force on a resolved peer must return Forced"),
             }
         });
+    }
+
+    // --- self_messaging_health: the self-check (docs/plans/2026-08-19-status-self-check.md) ---
+
+    #[test]
+    fn self_check_missing_pid_file_is_unregistered() {
+        let dir = unique_dir("self-check-unregistered");
+        assert_eq!(
+            self_messaging_health_in("12345", &dir, |_| true),
+            MessagingHealth::Unregistered
+        );
+    }
+
+    #[test]
+    fn self_check_missing_sessions_dir_is_unregistered() {
+        let dir = unique_dir("self-check-nodir"); // never created
+        assert_eq!(
+            self_messaging_health_in("12345", &dir, |_| true),
+            MessagingHealth::Unregistered
+        );
+    }
+
+    #[test]
+    fn self_check_no_messaging_socket_path_field_is_unbound() {
+        let dir = unique_dir("self-check-no-field");
+        write_entry(&dir, "12345.json", r#"{"name":"n","sessionId":"sid"}"#);
+        assert_eq!(
+            self_messaging_health_in("12345", &dir, |_| true),
+            MessagingHealth::Unbound
+        );
+    }
+
+    #[test]
+    fn self_check_socket_missing_on_disk_is_unbound() {
+        let dir = unique_dir("self-check-sock-missing-on-disk");
+        write_entry(
+            &dir,
+            "12345.json",
+            r#"{"name":"n","sessionId":"sid","messagingSocketPath":"/run/claude/gone.sock"}"#,
+        );
+        assert_eq!(
+            self_messaging_health_in("12345", &dir, |_| false),
+            MessagingHealth::Unbound
+        );
+    }
+
+    #[test]
+    fn self_check_malformed_json_is_unbound_not_unregistered() {
+        // The file exists — that already answers "registered"; whatever is
+        // wrong with its contents is a reachability problem, not a
+        // registration one.
+        let dir = unique_dir("self-check-malformed");
+        write_entry(&dir, "12345.json", "{ not json at all");
+        assert_eq!(
+            self_messaging_health_in("12345", &dir, |_| true),
+            MessagingHealth::Unbound
+        );
+    }
+
+    #[test]
+    fn self_check_bound_socket_is_ok() {
+        let dir = unique_dir("self-check-ok");
+        let sock = bind_test_socket();
+        write_entry(
+            &dir,
+            "12345.json",
+            &format!(
+                r#"{{"name":"n","sessionId":"sid","messagingSocketPath":"{sock}"}}"#
+            ),
+        );
+        assert_eq!(
+            self_messaging_health_in("12345", &dir, is_bound_socket),
+            MessagingHealth::Ok
+        );
+    }
+
+    #[test]
+    fn self_check_only_matches_its_own_pid_file() {
+        // A sibling entry for a different pid must not satisfy the lookup
+        // for `12345` — this is a filename lookup, not a directory scan.
+        let dir = unique_dir("self-check-other-pid");
+        let sock = bind_test_socket();
+        write_entry(
+            &dir,
+            "99999.json",
+            &format!(
+                r#"{{"name":"n","sessionId":"sid","messagingSocketPath":"{sock}"}}"#
+            ),
+        );
+        assert_eq!(
+            self_messaging_health_in("12345", &dir, is_bound_socket),
+            MessagingHealth::Unregistered
+        );
+    }
+
+    #[test]
+    fn messaging_health_warning_present_only_for_unhealthy_states() {
+        assert!(MessagingHealth::Ok.warning().is_none());
+        assert!(MessagingHealth::Unregistered.warning().is_some());
+        assert!(MessagingHealth::Unbound.warning().is_some());
+    }
+
+    #[test]
+    fn messaging_health_as_str() {
+        assert_eq!(MessagingHealth::Ok.as_str(), "ok");
+        assert_eq!(MessagingHealth::Unregistered.as_str(), "unregistered");
+        assert_eq!(MessagingHealth::Unbound.as_str(), "unbound");
+    }
+
+    // --- self_pid: env fallback, injectable so no real env mutation is needed ---
+
+    #[test]
+    fn self_pid_reads_claude_pid() {
+        let got = self_pid_from(|key| match key {
+            "CLAUDE_PID" => Some("4242".to_string()),
+            _ => None,
+        });
+        assert_eq!(got, Some("4242".to_string()));
+    }
+
+    #[test]
+    fn self_pid_absent_when_unset() {
+        let got = self_pid_from(|_| None);
+        assert_eq!(got, None);
+    }
+
+    #[test]
+    fn self_pid_absent_when_empty() {
+        let got = self_pid_from(|key| match key {
+            "CLAUDE_PID" => Some(String::new()),
+            _ => None,
+        });
+        assert_eq!(got, None);
     }
 
     #[test]

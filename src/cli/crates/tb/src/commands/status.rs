@@ -3,7 +3,7 @@ use tb_core::pane;
 use tb_core::pane_kind::{detect_full, PaneKind};
 use tb_core::vault;
 
-pub fn run(target: &str, force: bool, ctx: &OutputCtx) {
+pub fn run(target: &str, force: bool, is_self: bool, ctx: &OutputCtx) {
     let (pane_id, info) = match pane::resolve_target(target, force) {
         Ok(r) => r,
         Err(e) => tb_core::output::print_error(&e.to_string()),
@@ -35,6 +35,16 @@ pub fn run(target: &str, force: bool, ctx: &OutputCtx) {
     // than going through session::guard_agent_pane.
     let peer = tb_core::session::resolve_peer(&pane_id);
 
+    // Self-check (docs/plans/2026-08-19-status-self-check.md): only on the
+    // bare `tb status` path — `is_self` — and only when `$CLAUDE_PID`
+    // resolves at all (tb outside a Claude Code session has no self to
+    // check).
+    let self_health = if is_self {
+        tb_core::session::self_pid().map(|pid| tb_core::session::self_messaging_health(&pid))
+    } else {
+        None
+    };
+
     emit(&StatusResponse {
         pane: info,
         kind: kind_str,
@@ -42,5 +52,7 @@ pub fn run(target: &str, force: bool, ctx: &OutputCtx) {
         vault_running,
         secrets_available,
         peer,
+        self_messaging: self_health.map(|h| h.as_str().to_string()),
+        self_warning: self_health.and_then(|h| h.warning().map(str::to_string)),
     }, ctx);
 }
