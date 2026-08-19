@@ -1,0 +1,60 @@
+# Changelog
+
+All notable changes to this project are documented in this file.
+
+The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
+and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
+
+Any change to the scope/grant model, the agent-pane guard, or the
+look-before-you-touch write enforcement is called out here regardless of
+size — those are the changes most likely to silently change what an agent is
+allowed to reach or do.
+
+## [Unreleased]
+
+## [2.0.0-alpha.1] - 2026-08-19
+
+First public release.
+
+### Added
+
+- `tb mark`/`tb list`/`tb status`: register a tmux pane by name and inspect
+  its kind (`shell`/`ssh`/`repl`/`tui`/`agent`/`unknown`), host, cwd, and
+  (for an `agent` pane) the live Claude Code peer to message instead of
+  driving directly.
+- `tb run`/`tb send`/`tb read`/`tb submit`/`tb signal`: drive a marked pane —
+  synchronous shell commands with exit codes, literal text with submit
+  verification, screen reads with delta support, and signal keys.
+- `tb start`/`tb poll`/`tb await`/`tb watch`: asynchronous completion —
+  a long-running command handle, or a block on a pane's screen reaching a
+  regex match or an idle state, instead of a polling loop.
+- **Look-before-you-touch enforcement**: `send`/`run`/`start`/`submit`/`signal`
+  refuse on a pane that hasn't been read, or that changed since it was last
+  read, closing the gap where an agent acts blind on stale screen state.
+- **Scope and grants**: an agent reaches only the panes in its own tmux
+  window by default. Widening that (`tb grant scope window|session|server`)
+  or unblocking raw `tmux` (`tb grant raw-tmux`) requires the user to confirm
+  a one-time code shown on their own screen — the agent cannot grant itself
+  anything.
+- **Agent-pane guard**: `send`/`read`/`run`/`start`/`watch`/`submit` refuse on
+  a pane resolved to another live Claude Code session, naming its peer for
+  `SendMessage` instead — screen-scraping or driving another agent's pane is
+  blocked by default, not just discouraged.
+- **Peer heartbeat**: `tb status` on an agent pane reports `peer_status`,
+  `peer_waiting_for`, and `peer_in_state_secs`, so a blocked peer can be told
+  apart from a silent one without guessing.
+- `block-raw-tmux.sh`: a `PreToolUse(Bash)` hook that blocks raw `tmux`
+  invocations (including path-qualified, wrapped, and interpreter-based
+  attempts to route around it) from the agent's own Bash tool.
+- `tb vault store`/`capture`/`send`/`list`/`purge`: an in-memory secret store
+  scoped to the `tb-vault` daemon's own process, so a password or token
+  passes from the user directly into a pane's prompt without ever appearing
+  in the agent's transcript or a shell's history.
+- Heuristic + deterministic secret redaction on captured pane output.
+- `--report`: write a large result to a file instead of returning it inline,
+  for a caller to `Read`/`Grep` deliberately.
+- A verbosity ladder (`-v`/`-vv`/`-vvv`, `--format json`) that keeps default
+  output lean — CSV for `tb list`/`tb find`/`tb vault list`, `key=value` text
+  otherwise.
+- `tb init`: shell integration for invisible exit-code capture in a local
+  shell, with no marker left in command history.
