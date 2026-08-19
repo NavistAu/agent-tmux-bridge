@@ -1,6 +1,6 @@
 use tb_core::capture;
 use tb_core::handle::Handle;
-use tb_core::output::{emit, OutputCtx, PollResponse};
+use tb_core::output::{OutputCtx, PollResponse, emit};
 use tb_core::pane_id::PaneId;
 use tb_core::stability::Stability;
 
@@ -46,8 +46,7 @@ pub fn run(handle_id: &str, ctx: &OutputCtx) {
     };
 
     // Get current command running in pane
-    let pane_current_command = capture::get_pane_command(&handle.pane_id)
-        .unwrap_or_default();
+    let pane_current_command = capture::get_pane_command(&handle.pane_id).unwrap_or_default();
 
     let ec = handle.exit_code;
 
@@ -59,14 +58,17 @@ pub fn run(handle_id: &str, ctx: &OutputCtx) {
         None => (None, 0),
     };
 
-    emit(&PollResponse {
-        handle: handle.id,
-        status: handle.status,
-        stabilized,
-        diff,
-        exit_code: ec,
-        pane_current_command,
-        redacted: redacted_count,
-        elapsed: handle.elapsed,
-    }, ctx);
+    emit(
+        &PollResponse {
+            handle: handle.id,
+            status: handle.status,
+            stabilized,
+            diff,
+            exit_code: ec,
+            pane_current_command,
+            redacted: redacted_count,
+            elapsed: handle.elapsed,
+        },
+        ctx,
+    );
 }

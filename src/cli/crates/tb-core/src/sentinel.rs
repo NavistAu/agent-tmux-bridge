@@ -36,9 +36,9 @@ fn reject_unsupported(cmd: &str) -> Result<()> {
 pub fn build_sentinel(cmd: &str, syntax: ShellSyntax, nonce: &str) -> Result<String> {
     reject_unsupported(cmd)?;
     Ok(match syntax {
-        ShellSyntax::Posix => format!(
-            "{{ {cmd} ; }} ; __tb_rc=$? ; printf '\\nTB_EXIT:%d:{nonce}\\n' \"$__tb_rc\""
-        ),
+        ShellSyntax::Posix => {
+            format!("{{ {cmd} ; }} ; __tb_rc=$? ; printf '\\nTB_EXIT:%d:{nonce}\\n' \"$__tb_rc\"")
+        }
         ShellSyntax::Fish => format!(
             "begin; {cmd}; end; set __tb_rc $status; printf '\\nTB_EXIT:%d:{nonce}\\n' $__tb_rc"
         ),
@@ -60,9 +60,10 @@ pub fn find_exit(blob: &str, nonce: &str) -> Option<i32> {
             continue;
         };
         if n == nonce
-            && let Ok(c) = code.parse::<i32>() {
-                return Some(c);
-            }
+            && let Ok(c) = code.parse::<i32>()
+        {
+            return Some(c);
+        }
     }
     None
 }

@@ -1,4 +1,4 @@
-use tb_core::output::{emit, FindMatch, FindResponse, OutputCtx};
+use tb_core::output::{FindMatch, FindResponse, OutputCtx, emit};
 use tb_core::pane;
 use tb_core::tmux;
 

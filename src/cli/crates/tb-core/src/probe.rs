@@ -39,8 +39,7 @@ impl SignatureStore {
     pub fn save(&self) -> Result<()> {
         let data = serde_json::to_string_pretty(self)
             .map_err(|e| crate::error::TcbError::CaptureError(e.to_string()))?;
-        std::fs::write(signature_path(), data)
-            .map_err(crate::error::TcbError::Io)?;
+        std::fs::write(signature_path(), data).map_err(crate::error::TcbError::Io)?;
         Ok(())
     }
 
@@ -180,10 +179,7 @@ pub fn calibrate(pane: &PaneId, config: &ProbeConfig) -> Result<ProbeResult> {
 
     // Compute signature diff between insert and normal snapshots
     let signature_diff = if insert_snapshot != normal_snapshot {
-        format!(
-            "insert: {}\nnormal: {}",
-            insert_snapshot, normal_snapshot
-        )
+        format!("insert: {}\nnormal: {}", insert_snapshot, normal_snapshot)
     } else {
         String::new()
     };

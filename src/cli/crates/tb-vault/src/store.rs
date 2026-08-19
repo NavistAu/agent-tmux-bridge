@@ -134,15 +134,8 @@ impl SecretStore {
                 if secret.panes.is_empty() {
                     return None; // never purge secrets with no pane associations
                 }
-                let all_dead = secret
-                    .panes
-                    .iter()
-                    .all(|p| !live_panes.contains(p));
-                if all_dead {
-                    Some(name.clone())
-                } else {
-                    None
-                }
+                let all_dead = secret.panes.iter().all(|p| !live_panes.contains(p));
+                if all_dead { Some(name.clone()) } else { None }
             })
             .collect();
 

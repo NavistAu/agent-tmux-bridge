@@ -1,4 +1,4 @@
-use tb_core::output::{emit, ListResponse, OutputCtx};
+use tb_core::output::{ListResponse, OutputCtx, emit};
 use tb_core::pane;
 
 pub fn run(show_all: bool, ctx: &OutputCtx, ns: Option<&str>, all_ns: bool) {

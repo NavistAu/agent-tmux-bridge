@@ -154,9 +154,10 @@ impl Handle {
             let entry = entry.map_err(TcbError::Io)?;
             let path = entry.path();
             if path.extension().and_then(|e| e.to_str()) == Some("json")
-                && let Some(name) = path.file_stem() {
-                    ids.push(name.to_string_lossy().to_string());
-                }
+                && let Some(name) = path.file_stem()
+            {
+                ids.push(name.to_string_lossy().to_string());
+            }
         }
         Ok(ids)
     }

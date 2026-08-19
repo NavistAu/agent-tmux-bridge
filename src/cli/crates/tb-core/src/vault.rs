@@ -60,10 +60,20 @@ enum Response {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(untagged)]
 enum ResponseData {
-    SecretList { secrets: Vec<SecretInfo> },
-    Redacted { text: String, count: u32, heuristic_count: u32 },
-    Captured { name: String },
-    SecretNames { names: Vec<String> },
+    SecretList {
+        secrets: Vec<SecretInfo>,
+    },
+    Redacted {
+        text: String,
+        count: u32,
+        heuristic_count: u32,
+    },
+    Captured {
+        name: String,
+    },
+    SecretNames {
+        names: Vec<String>,
+    },
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -96,15 +106,14 @@ impl VaultClient {
     /// Connect to the vault daemon socket.
     pub fn connect() -> Result<Self> {
         let path = socket_path();
-        let stream = UnixStream::connect(&path).map_err(|e| {
-            TcbError::VaultError(format!("cannot connect to vault at {path}: {e}"))
-        })?;
+        let stream = UnixStream::connect(&path)
+            .map_err(|e| TcbError::VaultError(format!("cannot connect to vault at {path}: {e}")))?;
         stream
             .set_read_timeout(Some(Duration::from_secs(130)))
             .map_err(|e| TcbError::VaultError(format!("failed to set read timeout: {e}")))?;
-        let writer = stream.try_clone().map_err(|e| {
-            TcbError::VaultError(format!("failed to clone stream: {e}"))
-        })?;
+        let writer = stream
+            .try_clone()
+            .map_err(|e| TcbError::VaultError(format!("failed to clone stream: {e}")))?;
         Ok(Self {
             reader: BufReader::new(stream),
             writer,
@@ -128,9 +137,7 @@ impl VaultClient {
             .read_line(&mut buf)
             .map_err(|e| TcbError::VaultError(format!("read from vault: {e}")))?;
         if buf.is_empty() {
-            return Err(TcbError::VaultError(
-                "vault closed the connection".into(),
-            ));
+            return Err(TcbError::VaultError("vault closed the connection".into()));
         }
         serde_json::from_str(&buf)
             .map_err(|e| TcbError::VaultError(format!("deserialize response: {e}")))
@@ -230,9 +237,7 @@ impl VaultClient {
 
 /// Returns true if the vault daemon is reachable and responds to ping.
 pub fn is_running() -> bool {
-    VaultClient::connect()
-        .and_then(|mut c| c.ping())
-        .is_ok()
+    VaultClient::connect().and_then(|mut c| c.ping()).is_ok()
 }
 
 /// Ensure the vault daemon is running. If not, spawn it and wait up to 3s.
@@ -244,9 +249,9 @@ pub fn ensure_running() -> Result<()> {
     // Find the tb-vault binary next to the current executable.
     let current_exe = std::env::current_exe()
         .map_err(|e| TcbError::VaultError(format!("cannot determine current exe: {e}")))?;
-    let exe_dir = current_exe.parent().ok_or_else(|| {
-        TcbError::VaultError("cannot determine exe directory".into())
-    })?;
+    let exe_dir = current_exe
+        .parent()
+        .ok_or_else(|| TcbError::VaultError("cannot determine exe directory".into()))?;
     let vault_bin = exe_dir.join("tb-vault");
     if !vault_bin.exists() {
         return Err(TcbError::VaultError(format!(

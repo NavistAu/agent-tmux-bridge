@@ -100,9 +100,10 @@ pub fn config_dir() -> PathBuf {
 /// testable without mutating the real process environment.
 fn config_dir_from(get: impl Fn(&str) -> Option<String>) -> PathBuf {
     if let Some(dir) = get("CLAUDE_CONFIG_DIR")
-        && !dir.is_empty() {
-            return PathBuf::from(dir);
-        }
+        && !dir.is_empty()
+    {
+        return PathBuf::from(dir);
+    }
     let home = get("HOME").unwrap_or_default();
     PathBuf::from(home).join(".claude")
 }
@@ -1066,7 +1067,10 @@ mod tests {
             let (tcb_err, session) = *boxed;
             assert_eq!(session.name, "skilleval-c0");
             let msg = tcb_err.to_string();
-            assert!(msg.contains("worker"), "message should name the target: {msg}");
+            assert!(
+                msg.contains("worker"),
+                "message should name the target: {msg}"
+            );
             assert!(
                 msg.contains("skilleval-c0"),
                 "message should name the peer: {msg}"
@@ -1187,9 +1191,7 @@ mod tests {
         write_entry(
             &dir,
             "12345.json",
-            &format!(
-                r#"{{"name":"n","sessionId":"sid","messagingSocketPath":"{sock}"}}"#
-            ),
+            &format!(r#"{{"name":"n","sessionId":"sid","messagingSocketPath":"{sock}"}}"#),
         );
         assert_eq!(
             self_messaging_health_in("12345", &dir, is_bound_socket),
@@ -1206,9 +1208,7 @@ mod tests {
         write_entry(
             &dir,
             "99999.json",
-            &format!(
-                r#"{{"name":"n","sessionId":"sid","messagingSocketPath":"{sock}"}}"#
-            ),
+            &format!(r#"{{"name":"n","sessionId":"sid","messagingSocketPath":"{sock}"}}"#),
         );
         assert_eq!(
             self_messaging_health_in("12345", &dir, is_bound_socket),

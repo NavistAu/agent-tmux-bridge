@@ -14,7 +14,10 @@ use crate::docker::*;
 
 #[test]
 fn same_window_pane_is_reachable() {
-    let results = docker_tb_test(&[&["mark", "sibling", "--pane", "$PANE2"], &["status", "sibling"]]);
+    let results = docker_tb_test(&[
+        &["mark", "sibling", "--pane", "$PANE2"],
+        &["status", "sibling"],
+    ]);
     results[0].assert_success();
     results[1].assert_success();
 }
@@ -171,7 +174,9 @@ fn confirming_without_a_pending_challenge_fails() {
     let results = docker_tb_test(&[&["grant", "--confirm", "AAAAAA"]]);
     results[0].assert_failure();
     assert!(
-        results[0].stderr.contains("no grant is awaiting confirmation"),
+        results[0]
+            .stderr
+            .contains("no grant is awaiting confirmation"),
         "{}",
         results[0].stderr
     );
@@ -185,7 +190,11 @@ fn a_grant_needs_a_bound() {
         &["grant", "scope", "everywhere", "--for", "10m"],
     ]);
     results[0].assert_failure();
-    assert!(results[0].stderr.contains("--uses"), "{}", results[0].stderr);
+    assert!(
+        results[0].stderr.contains("--uses"),
+        "{}",
+        results[0].stderr
+    );
     results[1].assert_failure();
     assert!(
         results[1].stderr.contains("mutually exclusive"),

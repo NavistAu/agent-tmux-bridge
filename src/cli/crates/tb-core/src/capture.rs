@@ -117,7 +117,7 @@ pub fn run_command(pane: &PaneId, cmd: &str, timeout: Duration) -> Result<RunRes
         crate::pane_kind::PaneKind::Shell if is_integrated(pane) => {
             let nonce = safe_nonce();
             tmux::set_pane_option(pane, "@tb_pending", &nonce)?;
-            tmux::send_keys(pane, cmd, true)?;   // verbatim — no wrapper
+            tmux::send_keys(pane, cmd, true)?; // verbatim — no wrapper
             tmux::send_enter(pane)?;
             let (code, after) = match await_integration(pane, &nonce, timeout) {
                 Ok(r) => r,
@@ -131,7 +131,7 @@ pub fn run_command(pane: &PaneId, cmd: &str, timeout: Duration) -> Result<RunRes
                     return Err(e);
                 }
             };
-            let diff = compute_diff(&before, &after);  // no sentinel to strip
+            let diff = compute_diff(&before, &after); // no sentinel to strip
             return Ok(RunResult {
                 command: cmd.to_string(),
                 before,
@@ -143,7 +143,8 @@ pub fn run_command(pane: &PaneId, cmd: &str, timeout: Duration) -> Result<RunRes
         }
         crate::pane_kind::PaneKind::Shell | crate::pane_kind::PaneKind::Ssh => {
             // ssh: remote shell unknown -> POSIX. local: fish gets fish syntax.
-            let syntax = if matches!(kind, crate::pane_kind::PaneKind::Shell) && norm_cmd == "fish" {
+            let syntax = if matches!(kind, crate::pane_kind::PaneKind::Shell) && norm_cmd == "fish"
+            {
                 ShellSyntax::Fish
             } else {
                 ShellSyntax::Posix
@@ -475,20 +476,24 @@ pub fn start_command(pane: &PaneId, pane_name: Option<&str>, cmd: &str) -> Resul
             (CaptureStrategy::Integration, Some(nonce), None)
         }
         crate::pane_kind::PaneKind::Shell | crate::pane_kind::PaneKind::Ssh => {
-            let syntax = if matches!(kind, crate::pane_kind::PaneKind::Shell) && norm_cmd == "fish" {
+            let syntax = if matches!(kind, crate::pane_kind::PaneKind::Shell) && norm_cmd == "fish"
+            {
                 ShellSyntax::Fish
             } else {
                 ShellSyntax::Posix
             };
             let nonce = generate_seq_id();
             let pipe_file = std::env::temp_dir()
-        .join(format!("tb-pipe-{nonce}"))
-        .to_string_lossy()
-        .into_owned();
+                .join(format!("tb-pipe-{nonce}"))
+                .to_string_lossy()
+                .into_owned();
             {
                 use std::os::unix::fs::OpenOptionsExt;
                 let _ = std::fs::OpenOptions::new()
-                    .create(true).truncate(true).write(true).mode(0o600)
+                    .create(true)
+                    .truncate(true)
+                    .write(true)
+                    .mode(0o600)
                     .open(&pipe_file);
             }
             // Build the wrapped command first so a malformed command (e.g.
@@ -557,9 +562,14 @@ pub fn poll_handle(handle: &mut Handle) -> Result<()> {
             let nonce = handle.nonce.clone().unwrap_or_default();
             let done_opt = format!("@tb_done_{nonce}");
             let exit_opt = format!("@tb_exit_{nonce}");
-            if matches!(tmux::get_pane_option(&handle.pane_id, &done_opt), Ok(Some(_))) {
+            if matches!(
+                tmux::get_pane_option(&handle.pane_id, &done_opt),
+                Ok(Some(_))
+            ) {
                 handle.exit_code = tmux::get_pane_option(&handle.pane_id, &exit_opt)
-                    .ok().flatten().and_then(|s| s.trim().parse::<i32>().ok());
+                    .ok()
+                    .flatten()
+                    .and_then(|s| s.trim().parse::<i32>().ok());
                 handle.diff = Some(compute_diff(&handle.before_snapshot, &current));
                 handle.status = "completed".to_string();
                 handle.elapsed = Some(handle.compute_elapsed());
@@ -702,11 +712,12 @@ pub fn cancel_handle(handle: &mut Handle) -> Result<()> {
     }
 
     if handle.capture_strategy == CaptureStrategy::Integration
-        && let Some(ref nonce) = handle.nonce {
-            let _ = tmux::unset_pane_option(&handle.pane_id, &format!("@tb_done_{nonce}"));
-            let _ = tmux::unset_pane_option(&handle.pane_id, &format!("@tb_exit_{nonce}"));
-            let _ = tmux::unset_pane_option(&handle.pane_id, "@tb_pending");
-        }
+        && let Some(ref nonce) = handle.nonce
+    {
+        let _ = tmux::unset_pane_option(&handle.pane_id, &format!("@tb_done_{nonce}"));
+        let _ = tmux::unset_pane_option(&handle.pane_id, &format!("@tb_exit_{nonce}"));
+        let _ = tmux::unset_pane_option(&handle.pane_id, "@tb_pending");
+    }
 
     if handle.capture_strategy == CaptureStrategy::Sentinel {
         let _ = tmux::pipe_pane_stop(&handle.pane_id);
@@ -748,9 +759,7 @@ pub fn redact_output(text: &str) -> (String, u32) {
     match crate::vault::VaultClient::connect() {
         Ok(mut client) => {
             match client.redact(text.to_string()) {
-                Ok((redacted, det_count, heur_count)) => {
-                    (redacted, det_count + heur_count)
-                }
+                Ok((redacted, det_count, heur_count)) => (redacted, det_count + heur_count),
                 Err(_) => {
                     // Vault connection succeeded but redact failed — fall back to heuristic
                     heuristic_only_redact(text)

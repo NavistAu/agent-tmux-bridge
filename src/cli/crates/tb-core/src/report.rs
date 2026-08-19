@@ -27,9 +27,17 @@ pub fn write_report(value: &Value) -> Option<String> {
         let _ = std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o700));
     }
     gc_reports();
-    let nanos = SystemTime::now().duration_since(UNIX_EPOCH).ok()?.as_nanos();
+    let nanos = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .ok()?
+        .as_nanos();
     let seq = REPORT_SEQ.fetch_add(1, Ordering::Relaxed);
-    let path = dir.join(format!("tb-{:x}-{:x}-{:x}.json", nanos, std::process::id(), seq));
+    let path = dir.join(format!(
+        "tb-{:x}-{:x}-{:x}.json",
+        nanos,
+        std::process::id(),
+        seq
+    ));
     let json = serde_json::to_string_pretty(value).ok()?;
     #[cfg(unix)]
     {
@@ -70,9 +78,10 @@ pub fn gc_reports() {
             }
             if let Ok(modified) = entry.metadata().and_then(|m| m.modified())
                 && let Ok(age) = now.duration_since(modified)
-                    && age.as_secs() > REPORT_TTL_SECS {
-                        let _ = std::fs::remove_file(&path);
-                    }
+                && age.as_secs() > REPORT_TTL_SECS
+            {
+                let _ = std::fs::remove_file(&path);
+            }
         }
     }
 }
@@ -86,7 +95,10 @@ mod tests {
     fn test_write_report_roundtrip() {
         let v = json!({"status": "completed", "diff": "lots of text\nmore"});
         let path = write_report(&v).expect("write_report should succeed in a writable tmpdir");
-        assert!(path.ends_with(".json"), "path should be a json file: {path}");
+        assert!(
+            path.ends_with(".json"),
+            "path should be a json file: {path}"
+        );
         let back: Value = serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
         assert_eq!(back["status"], "completed");
         assert_eq!(back["diff"], "lots of text\nmore");
@@ -122,7 +134,10 @@ mod tests {
         std::fs::write(&foreign, "{}").unwrap();
         backdate(&foreign, REPORT_TTL_SECS + 60);
         gc_reports();
-        assert!(foreign.exists(), "gc must not delete files it did not create");
+        assert!(
+            foreign.exists(),
+            "gc must not delete files it did not create"
+        );
         let _ = std::fs::remove_file(&foreign);
     }
 

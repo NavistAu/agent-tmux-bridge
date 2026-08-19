@@ -7,16 +7,13 @@ use std::time::{Duration, Instant};
 /// Returns TmuxNotRunning if tmux server isn't running.
 /// Returns TmuxCommand error on non-zero exit.
 pub fn tmux_cmd(args: &[&str]) -> Result<String> {
-    let output = Command::new("tmux")
-        .args(args)
-        .output()
-        .map_err(|e| {
-            if e.kind() == std::io::ErrorKind::NotFound {
-                TcbError::TmuxNotRunning
-            } else {
-                TcbError::Io(e)
-            }
-        })?;
+    let output = Command::new("tmux").args(args).output().map_err(|e| {
+        if e.kind() == std::io::ErrorKind::NotFound {
+            TcbError::TmuxNotRunning
+        } else {
+            TcbError::Io(e)
+        }
+    })?;
 
     if !output.status.success() {
         let stderr = String::from_utf8_lossy(&output.stderr);
@@ -312,7 +309,12 @@ pub fn send_keys_raw(pane: &PaneId, keys: &[&str]) -> Result<()> {
 
 /// Start pipe-pane, streaming pane output to a file.
 pub fn pipe_pane_start(pane: &PaneId, file: &str) -> Result<()> {
-    tmux_cmd(&["pipe-pane", "-t", pane.as_str(), &format!("cat >> '{file}'")])?;
+    tmux_cmd(&[
+        "pipe-pane",
+        "-t",
+        pane.as_str(),
+        &format!("cat >> '{file}'"),
+    ])?;
     Ok(())
 }
 

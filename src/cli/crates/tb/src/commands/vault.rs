@@ -105,12 +105,7 @@ pub fn run_store(name: &str, panes: &[String], ttl: Option<&str>, ctx: &OutputCt
         Err(e) => print_error(&e.to_string()),
     };
 
-    if let Err(e) = client.store(
-        name.to_string(),
-        value,
-        pane_codewords.clone(),
-        ttl_secs,
-    ) {
+    if let Err(e) = client.store(name.to_string(), value, pane_codewords.clone(), ttl_secs) {
         print_error(&e.to_string());
     }
 

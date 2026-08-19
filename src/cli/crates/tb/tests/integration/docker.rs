@@ -115,7 +115,10 @@ fn ensure_linux_binaries() {
         let tb = out_dir.join("tb");
         let vault = out_dir.join("tb-vault");
         assert!(tb.exists(), "tb Linux binary not found after build");
-        assert!(vault.exists(), "tb-vault Linux binary not found after build");
+        assert!(
+            vault.exists(),
+            "tb-vault Linux binary not found after build"
+        );
         eprintln!("Linux binaries built successfully.");
     });
 }
@@ -273,17 +276,13 @@ pub fn docker_test(steps: &[TestStep]) -> Vec<CommandResult> {
         }
         let parsed: serde_json::Value = match serde_json::from_str(line) {
             Ok(v) => v,
-            Err(e) => panic!("failed to parse NDJSON line: {e}\nline: {line}\nfull stdout: {stdout}\ndocker stderr: {docker_stderr}"),
+            Err(e) => panic!(
+                "failed to parse NDJSON line: {e}\nline: {line}\nfull stdout: {stdout}\ndocker stderr: {docker_stderr}"
+            ),
         };
 
-        let cmd_stdout = parsed["stdout"]
-            .as_str()
-            .unwrap_or_default()
-            .to_string();
-        let cmd_stderr = parsed["stderr"]
-            .as_str()
-            .unwrap_or_default()
-            .to_string();
+        let cmd_stdout = parsed["stdout"].as_str().unwrap_or_default().to_string();
+        let cmd_stderr = parsed["stderr"].as_str().unwrap_or_default().to_string();
         let exit_code = parsed["exit_code"].as_i64().unwrap_or(-1) as i32;
         let elapsed_ms = parsed["elapsed_ms"].as_u64().unwrap_or(0);
 

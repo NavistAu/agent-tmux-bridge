@@ -1,6 +1,6 @@
 use tb_core::capture::strip_ansi;
 use tb_core::delta;
-use tb_core::output::{emit, OutputCtx, SendResponse};
+use tb_core::output::{OutputCtx, SendResponse, emit};
 use tb_core::pane;
 use tb_core::session::{self, GuardOutcome};
 use tb_core::submit::{settle, submit_pane};

@@ -106,7 +106,10 @@ fn discover_environments() -> Vec<String> {
         .filter_map(|e| e.ok())
         .filter_map(|e| {
             let name = e.file_name().to_string_lossy().to_string();
-            if name.starts_with("Dockerfile.") && name != "Dockerfile.base" && name != "Dockerfile.integration" {
+            if name.starts_with("Dockerfile.")
+                && name != "Dockerfile.base"
+                && name != "Dockerfile.integration"
+            {
                 Some(name.strip_prefix("Dockerfile.").unwrap().to_string())
             } else {
                 None
@@ -142,11 +145,7 @@ fn run_probe(env: &str, probe: &str) -> ProbeResult {
     let output = match output {
         Ok(o) => o,
         Err(e) => {
-            return make_error_result(
-                probe,
-                env,
-                &format!("failed to spawn docker: {e}"),
-            );
+            return make_error_result(probe, env, &format!("failed to spawn docker: {e}"));
         }
     };
 
@@ -388,19 +387,11 @@ fn test_run_all_probes() {
 #[test]
 fn test_bash_literal_text() {
     let result = run_probe("bash", "send-keys/01-literal-text");
-    assert_eq!(
-        result.status, "ok",
-        "probe failed: {}",
-        result.notes
-    );
+    assert_eq!(result.status, "ok", "probe failed: {}", result.notes);
 }
 
 #[test]
 fn test_zsh_vi_escape_sequences() {
     let result = run_probe("zsh-vi", "send-keys/03-escape-sequences");
-    assert_eq!(
-        result.status, "ok",
-        "probe failed: {}",
-        result.notes
-    );
+    assert_eq!(result.status, "ok", "probe failed: {}", result.notes);
 }

@@ -72,10 +72,20 @@ impl Response {
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(untagged)]
 pub enum ResponseData {
-    SecretList { secrets: Vec<SecretInfo> },
-    Redacted { text: String, count: u32, heuristic_count: u32 },
-    Captured { name: String },
-    SecretNames { names: Vec<String> },
+    SecretList {
+        secrets: Vec<SecretInfo>,
+    },
+    Redacted {
+        text: String,
+        count: u32,
+        heuristic_count: u32,
+    },
+    Captured {
+        name: String,
+    },
+    SecretNames {
+        names: Vec<String>,
+    },
 }
 
 /// Summary information about a single stored secret.

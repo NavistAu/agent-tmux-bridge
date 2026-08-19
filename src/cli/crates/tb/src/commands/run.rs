@@ -1,6 +1,6 @@
 use std::time::{Duration, Instant};
 use tb_core::capture;
-use tb_core::output::{emit, OutputCtx, RunResponse};
+use tb_core::output::{OutputCtx, RunResponse, emit};
 use tb_core::pane;
 use tb_core::session::{self, GuardOutcome};
 
@@ -46,17 +46,28 @@ pub fn run(target: &str, command: &str, timeout: u64, force: bool, ctx: &OutputC
     let elapsed = format!("{:.1}s", start.elapsed().as_secs_f64());
     let (diff, redacted_count) = capture::redact_output(&result.diff);
 
-    emit(&RunResponse {
-        status: "completed".to_string(),
-        command: result.command,
-        pane: info,
-        before: if ctx.level >= 2 { Some(result.before) } else { None },
-        after: if ctx.level >= 2 { Some(result.after) } else { None },
-        diff,
-        exit_code: result.exit_code,
-        redacted: redacted_count,
-        elapsed,
-        matched: None,
-        peer,
-    }, ctx);
+    emit(
+        &RunResponse {
+            status: "completed".to_string(),
+            command: result.command,
+            pane: info,
+            before: if ctx.level >= 2 {
+                Some(result.before)
+            } else {
+                None
+            },
+            after: if ctx.level >= 2 {
+                Some(result.after)
+            } else {
+                None
+            },
+            diff,
+            exit_code: result.exit_code,
+            redacted: redacted_count,
+            elapsed,
+            matched: None,
+            peer,
+        },
+        ctx,
+    );
 }

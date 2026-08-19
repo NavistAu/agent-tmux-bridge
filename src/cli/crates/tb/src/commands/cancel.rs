@@ -1,6 +1,6 @@
 use tb_core::capture;
 use tb_core::handle::Handle;
-use tb_core::output::{emit, CancelResponse, OutputCtx};
+use tb_core::output::{CancelResponse, OutputCtx, emit};
 use tb_core::pane;
 
 pub fn run(handle_id: &str, ctx: &OutputCtx) {
@@ -32,12 +32,15 @@ pub fn run(handle_id: &str, ctx: &OutputCtx) {
             locked: None,
             kind: tb_core::pane_kind::PaneKind::Unknown,
         });
-    emit(&CancelResponse {
-        handle: handle.id,
-        status: handle.status,
-        pane: pane_info,
-        diff: handle.diff,
-        exit_code: ec,
-        elapsed: handle.elapsed,
-    }, ctx);
+    emit(
+        &CancelResponse {
+            handle: handle.id,
+            status: handle.status,
+            pane: pane_info,
+            diff: handle.diff,
+            exit_code: ec,
+            elapsed: handle.elapsed,
+        },
+        ctx,
+    );
 }

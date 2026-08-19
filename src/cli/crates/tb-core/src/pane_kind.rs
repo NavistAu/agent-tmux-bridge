@@ -194,7 +194,10 @@ mod tests {
 
     #[test]
     fn parse_fields_handles_missing() {
-        assert_eq!(parse_detect_fields("bash|1|0"), ("bash".into(), true, false));
+        assert_eq!(
+            parse_detect_fields("bash|1|0"),
+            ("bash".into(), true, false)
+        );
         assert_eq!(parse_detect_fields("bash"), ("bash".into(), false, false));
     }
 

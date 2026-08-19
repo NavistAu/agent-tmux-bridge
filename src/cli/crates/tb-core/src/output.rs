@@ -1551,10 +1551,11 @@ where
     W: Write,
 {
     if ctx.format == Format::Text
-        && let Some(bare) = response.bare_text() {
-            writeln!(out, "{bare}").unwrap();
-            return Ok(());
-        }
+        && let Some(bare) = response.bare_text()
+    {
+        writeln!(out, "{bare}").unwrap();
+        return Ok(());
+    }
 
     if ctx.report && ctx.format == Format::Csv {
         return Err(EmitError::ReportCsvUnsupported);
@@ -3233,7 +3234,11 @@ mod tests {
     #[test]
     fn agent_guard_error_json_carries_structured_peer_fields() {
         let session = sample_peer();
-        let json = agent_guard_error_json("pane 'worker' is Claude session 'skilleval-c0' (idle)", &session, 0);
+        let json = agent_guard_error_json(
+            "pane 'worker' is Claude session 'skilleval-c0' (idle)",
+            &session,
+            0,
+        );
         let value: serde_json::Value = serde_json::from_str(&json).unwrap();
         assert_eq!(value["peer"], "skilleval-c0");
         assert_eq!(value["peer_status"], "idle");

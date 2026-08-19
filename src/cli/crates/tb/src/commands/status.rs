@@ -1,6 +1,6 @@
-use tb_core::output::{emit, OutputCtx, StatusResponse};
+use tb_core::output::{OutputCtx, StatusResponse, emit};
 use tb_core::pane;
-use tb_core::pane_kind::{detect_full, PaneKind};
+use tb_core::pane_kind::{PaneKind, detect_full};
 use tb_core::vault;
 
 pub fn run(target: &str, force: bool, is_self: bool, ctx: &OutputCtx) {
@@ -17,15 +17,23 @@ pub fn run(target: &str, force: bool, is_self: bool, ctx: &OutputCtx) {
         Err(_) => (false, vec![]),
     };
 
-    let kind = detect_full(&pane_id).map(|(k, _)| k).unwrap_or(PaneKind::Unknown);
+    let kind = detect_full(&pane_id)
+        .map(|(k, _)| k)
+        .unwrap_or(PaneKind::Unknown);
     let kind_str = serde_json::to_value(kind)
         .ok()
         .and_then(|v| v.as_str().map(String::from))
         .unwrap_or_else(|| "unknown".to_string());
     let ssh_target = if kind == PaneKind::Ssh {
-        tb_core::tmux::tmux_cmd(&["display-message", "-t", pane_id.as_str(), "-p", "#{pane_title}"])
-            .ok()
-            .and_then(|title| pane::parse_ssh_target(&title))
+        tb_core::tmux::tmux_cmd(&[
+            "display-message",
+            "-t",
+            pane_id.as_str(),
+            "-p",
+            "#{pane_title}",
+        ])
+        .ok()
+        .and_then(|title| pane::parse_ssh_target(&title))
     } else {
         None
     };
@@ -45,14 +53,17 @@ pub fn run(target: &str, force: bool, is_self: bool, ctx: &OutputCtx) {
         None
     };
 
-    emit(&StatusResponse {
-        pane: info,
-        kind: kind_str,
-        ssh_target,
-        vault_running,
-        secrets_available,
-        peer,
-        self_messaging: self_health.map(|h| h.as_str().to_string()),
-        self_warning: self_health.and_then(|h| h.warning().map(str::to_string)),
-    }, ctx);
+    emit(
+        &StatusResponse {
+            pane: info,
+            kind: kind_str,
+            ssh_target,
+            vault_running,
+            secrets_available,
+            peer,
+            self_messaging: self_health.map(|h| h.as_str().to_string()),
+            self_warning: self_health.and_then(|h| h.warning().map(str::to_string)),
+        },
+        ctx,
+    );
 }

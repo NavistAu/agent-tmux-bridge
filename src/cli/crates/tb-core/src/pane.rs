@@ -134,8 +134,11 @@ pub fn list_panes() -> Result<Vec<PaneInfo>> {
 /// `list_panes` plus the scope it was filtered by and the full unfiltered
 /// location inventory. Only `resolve_target` needs the extra two — it has to
 /// scope-check a pane that, by construction, is not in the filtered list.
-fn list_panes_scoped() -> Result<(Vec<PaneInfo>, crate::scope::Scope, Vec<crate::scope::PaneLocation>)>
-{
+fn list_panes_scoped() -> Result<(
+    Vec<PaneInfo>,
+    crate::scope::Scope,
+    Vec<crate::scope::PaneLocation>,
+)> {
     // Use | as separator — tmux 3.4 converts \t to underscore in format
     // output. `pane_title` is last (see parse_pane_list's use of splitn),
     // which protects against a literal `|` inside the title. It does NOT
@@ -221,7 +224,9 @@ fn list_panes_scoped() -> Result<(Vec<PaneInfo>, crate::scope::Scope, Vec<crate:
 /// Errors if zero (NotFound) or more than one (Ambiguous) match.
 fn select_unique<'a>(panes: &'a [PaneInfo], codeword: &str) -> Result<&'a PaneInfo> {
     let mut matches = panes.iter().filter(|p| p.name.as_deref() == Some(codeword));
-    let first = matches.next().ok_or_else(|| TcbError::CodewordNotFound(codeword.to_string()))?;
+    let first = matches
+        .next()
+        .ok_or_else(|| TcbError::CodewordNotFound(codeword.to_string()))?;
     if let Some(second) = matches.next() {
         return Err(TcbError::CodewordAmbiguous(
             codeword.to_string(),
@@ -435,7 +440,13 @@ mod tests {
     #[test]
     fn select_unique_ok_on_single_and_notfound_on_zero() {
         let panes = vec![pane("a", "%1"), pane("b", "%2")];
-        assert_eq!(super::select_unique(&panes, "a").unwrap().stable_id.as_str(), "%1");
+        assert_eq!(
+            super::select_unique(&panes, "a")
+                .unwrap()
+                .stable_id
+                .as_str(),
+            "%1"
+        );
         assert!(matches!(
             super::select_unique(&panes, "z"),
             Err(TcbError::CodewordNotFound(_))
@@ -444,8 +455,14 @@ mod tests {
 
     #[test]
     fn test_parse_ssh_target() {
-        assert_eq!(parse_ssh_target("deploy@web01: ~/app"), Some("deploy@web01".into()));
-        assert_eq!(parse_ssh_target("root@203.0.113.10"), Some("root@203.0.113.10".into()));
+        assert_eq!(
+            parse_ssh_target("deploy@web01: ~/app"),
+            Some("deploy@web01".into())
+        );
+        assert_eq!(
+            parse_ssh_target("root@203.0.113.10"),
+            Some("root@203.0.113.10".into())
+        );
         assert_eq!(parse_ssh_target("just a title"), None);
         assert_eq!(parse_ssh_target(""), None);
     }
@@ -491,7 +508,8 @@ mod tests {
     #[test]
     fn filter_by_ns_default_excludes_namespaced() {
         let a = pane("a", "%1");
-        let mut b = pane("b", "%2"); b.ns = Some("proj".into());
+        let mut b = pane("b", "%2");
+        b.ns = Some("proj".into());
         let out = super::filter_by_ns(vec![a, b], None, false);
         assert_eq!(out.len(), 1);
         assert_eq!(out[0].name.as_deref(), Some("a"));
@@ -557,8 +575,12 @@ mod tests {
     #[test]
     fn filter_by_ns_named_and_all() {
         let a = pane("a", "%1");
-        let mut b = pane("b", "%2"); b.ns = Some("proj".into());
-        assert_eq!(super::filter_by_ns(vec![a.clone(), b.clone()], Some("proj"), false).len(), 1);
+        let mut b = pane("b", "%2");
+        b.ns = Some("proj".into());
+        assert_eq!(
+            super::filter_by_ns(vec![a.clone(), b.clone()], Some("proj"), false).len(),
+            1
+        );
         assert_eq!(super::filter_by_ns(vec![a, b], None, true).len(), 2);
     }
 }

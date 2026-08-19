@@ -290,9 +290,10 @@ pub fn sweep() -> Result<()> {
         }
         if let Ok(modified) = entry.metadata().and_then(|m| m.modified())
             && let Ok(age) = now.duration_since(modified)
-                && age.as_secs() > VIEW_TTL_SECS {
-                    let _ = std::fs::remove_file(&path);
-                }
+            && age.as_secs() > VIEW_TTL_SECS
+        {
+            let _ = std::fs::remove_file(&path);
+        }
     }
     Ok(())
 }

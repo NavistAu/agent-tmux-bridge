@@ -2,7 +2,7 @@ use regex::Regex;
 use std::time::Duration;
 use tb_core::capture;
 use tb_core::delta;
-use tb_core::output::{emit, OutputCtx, WatchResponse};
+use tb_core::output::{OutputCtx, WatchResponse, emit};
 use tb_core::pane;
 use tb_core::session::{self, GuardOutcome};
 use tb_core::view;

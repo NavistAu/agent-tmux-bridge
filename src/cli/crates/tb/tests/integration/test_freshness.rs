@@ -158,11 +158,7 @@ fn read_then_run_succeeds() {
     results[0].assert_success();
     results[1].assert_success();
     results[2].assert_success();
-    assert!(
-        results[2].stdout.contains("hello"),
-        "{}",
-        results[2].stdout
-    );
+    assert!(results[2].stdout.contains("hello"), "{}", results[2].stdout);
 }
 
 #[test]

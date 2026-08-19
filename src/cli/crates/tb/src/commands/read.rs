@@ -1,5 +1,5 @@
 use tb_core::delta;
-use tb_core::output::{emit, OutputCtx, ReadResponse};
+use tb_core::output::{OutputCtx, ReadResponse, emit};
 use tb_core::pane;
 use tb_core::session::{self, GuardOutcome};
 use tb_core::tmux;

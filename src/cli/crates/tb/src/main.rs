@@ -69,11 +69,7 @@ fn resolve_format(explicit: Option<Format>, plain: bool, tabular: bool) -> Forma
     if plain {
         return Format::Text;
     }
-    if tabular {
-        Format::Csv
-    } else {
-        Format::Text
-    }
+    if tabular { Format::Csv } else { Format::Text }
 }
 
 /// Build the `OutputCtx` for a command, given whether it is one of the
@@ -83,7 +79,14 @@ fn resolve_format(explicit: Option<Format>, plain: bool, tabular: bool) -> Forma
 /// matches on `cli.command` by value to destructure subcommand payloads,
 /// which partially moves `cli` and would make a later `&cli` borrow illegal
 /// even though every field this function needs is untouched by that move.
-fn output_ctx(format: Option<Format>, plain: bool, v_count: u8, verbose: bool, report: bool, tabular: bool) -> OutputCtx {
+fn output_ctx(
+    format: Option<Format>,
+    plain: bool,
+    v_count: u8,
+    verbose: bool,
+    report: bool,
+    tabular: bool,
+) -> OutputCtx {
     OutputCtx {
         format: resolve_format(format, plain, tabular),
         level: resolve_level(v_count, verbose),
@@ -301,9 +304,12 @@ enum Commands {
 
     /// Print shell integration to source (enables invisible exit-code capture)
     Init {
-        #[arg(long)] zsh: bool,
-        #[arg(long)] bash: bool,
-        #[arg(long)] fish: bool,
+        #[arg(long)]
+        zsh: bool,
+        #[arg(long)]
+        bash: bool,
+        #[arg(long)]
+        fish: bool,
     },
 
     /// Widen tb past its defaults (window scope, raw tmux denied).
@@ -428,7 +434,12 @@ fn main() {
             let ctx = output_ctx(cli.format, cli.plain, cli.v, cli.verbose, cli.report, true);
             commands::list::run(all, &ctx, cli.ns.as_deref(), cli.all_ns)
         }
-        Commands::Read { target, lines, as_name, full } => {
+        Commands::Read {
+            target,
+            lines,
+            as_name,
+            full,
+        } => {
             let target = resolve_target_or_current(target.as_deref());
             let ctx = output_ctx(cli.format, cli.plain, cli.v, cli.verbose, cli.report, false);
             commands::read::run(&target, lines, as_name.as_deref(), full, cli.force, &ctx)
@@ -462,7 +473,15 @@ fn main() {
             full,
         } => {
             let ctx = output_ctx(cli.format, cli.plain, cli.v, cli.verbose, cli.report, false);
-            commands::send::run(&target, &text, no_enter, as_name.as_deref(), full, cli.force, &ctx)
+            commands::send::run(
+                &target,
+                &text,
+                no_enter,
+                as_name.as_deref(),
+                full,
+                cli.force,
+                &ctx,
+            )
         }
         Commands::Submit {
             target,
@@ -539,7 +558,11 @@ fn main() {
                 commands::vault::run_purge(name.as_deref(), all, &ctx)
             }
         },
-        Commands::Probe { target, key, normal } => {
+        Commands::Probe {
+            target,
+            key,
+            normal,
+        } => {
             let ctx = output_ctx(cli.format, cli.plain, cli.v, cli.verbose, cli.report, false);
             commands::probe::probe(&target, cli.force, Some(key), normal, &ctx);
         }
@@ -574,8 +597,15 @@ fn main() {
             )
         }
         Commands::Init { zsh, bash, fish } => {
-            let shell = if zsh { Some("zsh") } else if bash { Some("bash") }
-                        else if fish { Some("fish") } else { None };
+            let shell = if zsh {
+                Some("zsh")
+            } else if bash {
+                Some("bash")
+            } else if fish {
+                Some("fish")
+            } else {
+                None
+            };
             commands::init::run(shell);
         }
         Commands::Grant {
@@ -610,9 +640,7 @@ fn main() {
                         };
                         (commands::grant::scope_kind(parsed), limit)
                     }
-                    GrantAction::RawTmux { limit } => {
-                        (tb_core::grant::GrantKind::RawTmux, limit)
-                    }
+                    GrantAction::RawTmux { limit } => (tb_core::grant::GrantKind::RawTmux, limit),
                 };
                 let limit = match tb_core::grant::parse_limit(
                     limit_args.uses,

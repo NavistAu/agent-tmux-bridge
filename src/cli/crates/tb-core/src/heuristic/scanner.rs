@@ -1,6 +1,6 @@
 use aho_corasick::AhoCorasick;
-use regex::RegexBuilder;
 use regex::Regex;
+use regex::RegexBuilder;
 
 use super::entropy::shannon_entropy;
 use super::rules::Rule;
@@ -41,11 +41,7 @@ fn dirs_path(filename: &str) -> Option<std::path::PathBuf> {
         .join(".config")
         .join("tb")
         .join(filename);
-    if path.exists() {
-        Some(path)
-    } else {
-        None
-    }
+    if path.exists() { Some(path) } else { None }
 }
 
 impl HeuristicScanner {
@@ -58,10 +54,7 @@ impl HeuristicScanner {
                 let regex = match compile_regex(&rule.regex) {
                     Ok(r) => r,
                     Err(e) => {
-                        eprintln!(
-                            "tb: skipping rule '{}': invalid regex: {}",
-                            rule.id, e
-                        );
+                        eprintln!("tb: skipping rule '{}': invalid regex: {}", rule.id, e);
                         return None;
                     }
                 };
@@ -99,12 +92,13 @@ impl HeuristicScanner {
         // Check for user override
         let override_path = dirs_path("gitleaks.toml");
         if let Some(path) = override_path
-            && let Ok(content) = std::fs::read_to_string(&path) {
-                let rules = parse_gitleaks_toml(&content);
-                if !rules.is_empty() {
-                    return Self::new(&rules);
-                }
+            && let Ok(content) = std::fs::read_to_string(&path)
+        {
+            let rules = parse_gitleaks_toml(&content);
+            if !rules.is_empty() {
+                return Self::new(&rules);
             }
+        }
 
         let rules = parse_gitleaks_toml(DEFAULT_RULES_TOML);
         Self::new(&rules)
@@ -118,16 +112,14 @@ impl HeuristicScanner {
         for rule in &self.rules {
             // Keyword pre-filter: skip regex if keywords don't appear
             if let Some(ref kw) = rule.keyword_matcher
-                && !kw.is_match(text) {
-                    continue;
-                }
+                && !kw.is_match(text)
+            {
+                continue;
+            }
 
             for cap in rule.regex.captures_iter(text) {
                 // Use first capture group if present, otherwise full match
-                let matched_text = cap
-                    .get(1)
-                    .unwrap_or_else(|| cap.get(0).unwrap())
-                    .as_str();
+                let matched_text = cap.get(1).unwrap_or_else(|| cap.get(0).unwrap()).as_str();
 
                 // Entropy filter: skip if entropy is below threshold
                 if let Some(threshold) = rule.entropy {
@@ -302,10 +294,7 @@ mod tests {
     fn redact_replaces_matches() {
         let scanner = HeuristicScanner::new(&[aws_key_rule()]);
         let (redacted, count) = scanner.redact("key is AKIAIOSFODNN7EXAMPLE ok");
-        assert_eq!(
-            redacted,
-            "key is [REDACTED:detected-aws-access-key-id] ok"
-        );
+        assert_eq!(redacted, "key is [REDACTED:detected-aws-access-key-id] ok");
         assert_eq!(count, 1);
     }
 
