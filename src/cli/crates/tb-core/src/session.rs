@@ -294,15 +294,18 @@ fn resolve_transcript_in(session_id: &str, projects_dir: &Path) -> Option<PathBu
 
 /// Cross-session-messaging health of the calling Claude Code session's own
 /// registry entry — `tb status`'s self-check (see
-/// `docs/plans/2026-08-19-status-self-check.md`). Distinguishes the two ways
-/// a session can be broken for messaging, both fixed only by a restart of
-/// `claude`:
+/// `docs/plans/2026-08-19-status-self-check.md`):
 ///
 /// - `Unregistered`: no `<pid>.json` for this session's own pid at all — the
-///   session is invisible to peers' `ListAgents`/`SendMessage`.
+///   session is invisible to peers' `ListAgents`/`SendMessage`. Always a
+///   bug; restarting `claude` fixes it.
 /// - `Unbound`: the entry exists but its `messagingSocketPath` is missing,
 ///   or doesn't name a bound socket on disk — the session can send but
-///   never receive.
+///   never receive. **Not necessarily a bug**: per the module docs,
+///   bare-mode sessions and sessions with messaging feature-flag evaluation
+///   disabled land here too, by design — the registry gives no way to tell
+///   that apart from an actually-broken bootstrap, so `warning()` hedges
+///   rather than asserting breakage or promising a restart will help.
 ///
 /// This is a different question from `resolve_peer`'s reachability check:
 /// that answers "can I reach *this pane*", scanning by the `tmux` field;
@@ -337,9 +340,11 @@ impl MessagingHealth {
                  it is invisible to peers' ListAgents/SendMessage; restarting claude fixes it",
             ),
             MessagingHealth::Unbound => Some(
-                "this session is registered but its messaging socket is missing or \
-                 unbound — it can send but never receive cross-session messages; \
-                 restarting claude fixes it",
+                "this session is registered but has no bound messaging socket, so it \
+                 can send but never receive cross-session messages — expected if it's \
+                 running in bare mode or with the messaging feature flag disabled; \
+                 otherwise this is the known messaging-bootstrap bug, and restarting \
+                 claude fixes it",
             ),
         }
     }
