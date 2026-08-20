@@ -14,6 +14,15 @@ pub enum TcbError {
     #[error("codeword '{0}' is already in use by pane {1}")]
     CodewordTaken(String, String),
 
+    /// An empty (or all-whitespace) codeword. tmux stores it as an empty
+    /// `@tb_name`, which reads back as "no name at all", so accepting one
+    /// would mark a pane that tb can then neither list nor unmark. See
+    /// `pane::mark_pane`.
+    #[error(
+        "codeword must not be empty — give the pane a name, e.g. `tb mark infra --pane %3`\n       to unregister a pane instead, use `tb unmark`"
+    )]
+    CodewordEmpty,
+
     #[error("codeword '{0}' is ambiguous — matches panes {1} (run `tb prune`/`tb clear` to fix)")]
     CodewordAmbiguous(String, String),
 
@@ -66,6 +75,7 @@ pub enum TcbError {
     /// No `$TMUX_PANE`, so there is no window to scope to and nothing is
     /// reachable. Distinct from `ScopeRefused` because no grant short of
     /// `server` can fix it.
+    ///
     #[error(
         "pane '{0}' is unreachable — tb is not running inside tmux, so it has no anchor window\n       ask the user to run: tb grant scope server --for 10m"
     )]

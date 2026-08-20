@@ -12,6 +12,13 @@ allowed to reach or do.
 
 ## [Unreleased]
 
+### Fixed
+
+- `tb mark` refuses an empty (or all-whitespace) codeword instead of storing
+  it. tmux reads an empty `@tb_name` back as "no name", so such a pane was
+  marked in tmux and unregistered in tb at once, and neither `tb unmark` nor
+  `tb unmark ""` could clear it.
+
 ## [2.0.0] - 2026-08-19
 
 First public release.

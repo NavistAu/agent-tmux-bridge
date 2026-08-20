@@ -339,6 +339,14 @@ pub fn require_designated(info: &PaneInfo, display_name: &str) -> Result<()> {
 /// filtered inventory — without this check a codeword would launder an
 /// out-of-scope pane into a name the rest of tb would then honour.
 pub fn mark_pane(pane: &PaneId, codeword: &str) -> Result<()> {
+    // Before anything touches tmux: an empty codeword sets `@tb_name` to the
+    // empty string, and `tmux::get_pane_option` maps that back to `None`. The
+    // pane would be marked in tmux and unregistered in tb at the same time —
+    // a state no tb command can undo. See `TcbError::CodewordEmpty`.
+    if codeword.trim().is_empty() {
+        return Err(TcbError::CodewordEmpty);
+    }
+
     if !tmux::pane_exists(pane)? {
         return Err(TcbError::PaneNotFound(pane.to_string()));
     }
@@ -412,6 +420,25 @@ pub fn parse_ssh_target(title: &str) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// An empty codeword used to be accepted: it set `@tb_name` to the empty
+    /// string, which `tmux::get_pane_option` reads back as `None`. The pane
+    /// was then marked as far as tmux was concerned and unregistered as far
+    /// as tb was concerned, so neither `tb unmark ""` nor `tb unmark` could
+    /// clear it — only a raw `tmux set -pu @tb_name`. Refusing up front is
+    /// what keeps that state unreachable. The guard runs before any tmux
+    /// call, which is why this is a unit test and not a docker one.
+    #[test]
+    fn mark_rejects_an_empty_or_whitespace_codeword() {
+        let pane = PaneId::parse("%1").unwrap();
+        for codeword in ["", "   ", "\t"] {
+            let err = mark_pane(&pane, codeword).expect_err("{codeword:?} must be refused");
+            assert!(
+                matches!(err, TcbError::CodewordEmpty),
+                "{codeword:?} gave {err:?}"
+            );
+        }
+    }
 
     fn pane(name: &str, id: &str) -> PaneInfo {
         PaneInfo {

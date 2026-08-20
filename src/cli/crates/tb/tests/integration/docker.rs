@@ -211,8 +211,13 @@ fn shell_escape(s: &str) -> String {
     if s.starts_with('$') && s[1..].chars().all(|c| c.is_alphanumeric() || c == '_') {
         return s.to_string();
     }
-    if s.chars()
-        .all(|c| c.is_alphanumeric() || c == '-' || c == '_' || c == '.' || c == '/' || c == ':')
+    // The empty string must be quoted, not passed through: unquoted it
+    // vanishes from the command line entirely, turning a test of "tb rejects
+    // an empty argument" into a test of "tb was given one argument fewer".
+    if !s.is_empty()
+        && s.chars().all(|c| {
+            c.is_alphanumeric() || c == '-' || c == '_' || c == '.' || c == '/' || c == ':'
+        })
     {
         s.to_string()
     } else {

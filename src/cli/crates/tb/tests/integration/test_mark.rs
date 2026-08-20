@@ -160,3 +160,31 @@ fn test_mark_duplicate_codeword_fails() {
         results[1].stderr
     );
 }
+
+/// An empty codeword used to be accepted, setting `@tb_name` to the empty
+/// string — which tb reads back as "unregistered". The pane ended up marked
+/// in tmux and invisible to tb, and no tb command could undo it. The M-b
+/// tmux binding sends exactly this when the codeword prompt is submitted
+/// empty, so the CLI has to refuse it, not just the library.
+#[test]
+fn test_mark_empty_codeword_fails_and_leaves_pane_unregistered() {
+    let results = docker_test(&[
+        TestStep::Tcb(&["mark", "", "--pane", "$PANE1"]),
+        TestStep::Tcb(&["list", "--all", "--format", "json"]),
+    ]);
+
+    results[0].assert_failure();
+    assert!(
+        results[0].stderr.contains("must not be empty"),
+        "should say the codeword is empty: {}",
+        results[0].stderr
+    );
+
+    results[1].assert_success();
+    let panes = results[1].json();
+    let panes = panes["panes"].as_array().unwrap();
+    assert!(
+        panes.iter().all(|p| p["name"].is_null()),
+        "no pane should have been marked: {panes:?}"
+    );
+}
