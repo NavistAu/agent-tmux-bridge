@@ -128,6 +128,80 @@ mod tests {
         assert_eq!(out, "secrets_available=vault-token,ssh-key\n");
     }
 
+    /// A table payload used to render as nothing at all under `--format
+    /// text`, so `tb list --plain` printed an empty string and `tb find
+    /// --plain` dropped every match. The rows are the whole answer for those
+    /// commands, so text has to show them.
+    #[test]
+    fn text_renders_table_as_aligned_columns() {
+        let r = FakeRender {
+            scalars: vec![],
+            body: None,
+            table: Some(Table::new(
+                vec!["name", "stable_id", "kind"],
+                vec![
+                    vec![
+                        Scalar::Str("infra".to_string()),
+                        Scalar::Str("%1".to_string()),
+                        Scalar::Str("shell".to_string()),
+                    ],
+                    vec![
+                        Scalar::Null,
+                        Scalar::Str("%22".to_string()),
+                        Scalar::Str("agent".to_string()),
+                    ],
+                ],
+            )),
+            payload_key: None,
+        };
+        let out = text::text(&r, 0);
+        assert_eq!(
+            out,
+            "name   stable_id  kind\ninfra  %1         shell\nnull   %22        agent\n"
+        );
+    }
+
+    /// `list`/`find` carry no scalars, so their text output starts at the
+    /// header row — a leading blank line would just look like a bug.
+    #[test]
+    fn text_table_follows_scalars_after_a_blank_line_and_leads_without_them() {
+        let table = Table::new(
+            vec!["name"],
+            vec![vec![Scalar::Str("vault-token".to_string())]],
+        );
+        let with_scalars = FakeRender {
+            scalars: vec![("vault_running", Scalar::Bool(true))],
+            body: None,
+            table: Some(table.clone()),
+            payload_key: None,
+        };
+        assert_eq!(
+            text::text(&with_scalars, 0),
+            "vault_running=true\n\nname\nvault-token\n"
+        );
+
+        let bare = FakeRender {
+            scalars: vec![],
+            body: None,
+            table: Some(table),
+            payload_key: None,
+        };
+        assert_eq!(text::text(&bare, 0), "name\nvault-token\n");
+    }
+
+    /// Nothing registered is a real answer, and it is the header row that
+    /// says so — the same shape the csv backend emits for an empty table.
+    #[test]
+    fn text_renders_empty_table_as_the_header_row() {
+        let r = FakeRender {
+            scalars: vec![],
+            body: None,
+            table: Some(Table::new(vec!["name", "stable_id"], vec![])),
+            payload_key: None,
+        };
+        assert_eq!(text::text(&r, 0), "name  stable_id\n");
+    }
+
     #[test]
     fn csv_quotes_list_scalar_cell_containing_comma() {
         let r = FakeRender {
@@ -313,9 +387,10 @@ mod tests {
     fn backends_forward_level_to_render() {
         let r = LevelSensitiveRender;
 
-        // text: scalar set differs by level.
+        // text: scalar set differs by level, and so does the payload — level
+        // 1 gains both the `detail` scalar and the table.
         assert_eq!(text::text(&r, 0), "status=ok\n");
-        assert_eq!(text::text(&r, 1), "status=ok\ndetail=extra\n");
+        assert_eq!(text::text(&r, 1), "status=ok\ndetail=extra\n\ncwd\n/tmp\n");
 
         // json_out: same scalar difference, checked on the parsed value.
         let v0: serde_json::Value = serde_json::from_str(&json_out::json_out(&r, 0)).unwrap();

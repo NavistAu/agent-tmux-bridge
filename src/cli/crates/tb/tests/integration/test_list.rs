@@ -143,3 +143,38 @@ fn test_list_csv_quotes_cwd_with_comma() {
     }
     assert!(found, "comma-test row should be present in CSV: {stdout}");
 }
+
+/// `--plain` is a documented alias for `--format text`, and `list`'s rows are
+/// its entire answer. Text used to drop table payloads outright, so this
+/// printed nothing at all.
+#[test]
+fn list_plain_prints_the_rows() {
+    let results = docker_test(&[
+        TestStep::Tcb(&["mark", "plainlist", "--pane", "$PANE1"]),
+        TestStep::Tcb(&["list", "--plain"]),
+        TestStep::Tcb(&["unmark", "plainlist"]),
+        TestStep::Tcb(&["list", "--plain"]),
+    ]);
+
+    results[0].assert_success();
+    results[1].assert_success();
+    let out = &results[1].stdout;
+    let mut lines = out.lines();
+    assert!(
+        lines.next().is_some_and(|l| l.starts_with("name")),
+        "first line should be the header row: {out:?}"
+    );
+    assert!(
+        lines.any(|l| l.contains("plainlist")),
+        "should list the marked pane: {out:?}"
+    );
+
+    // Nothing registered still says so with a header row, rather than
+    // printing an empty string.
+    results[3].assert_success();
+    assert!(
+        results[3].stdout.starts_with("name"),
+        "empty list should still print the header: {:?}",
+        results[3].stdout
+    );
+}

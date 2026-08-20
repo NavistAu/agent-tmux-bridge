@@ -18,6 +18,10 @@ allowed to reach or do.
   it. tmux reads an empty `@tb_name` back as "no name", so such a pane was
   marked in tmux and unregistered in tb at once, and neither `tb unmark` nor
   `tb unmark ""` could clear it.
+- `--plain` (`--format text`) prints table rows. `tb list --plain` printed
+  nothing at all, and `tb find --plain` dropped every match, because the text
+  backend rendered scalars only. Rows now print as aligned columns, headers
+  included — an empty table still shows its header row.
 
 ## [2.0.0] - 2026-08-19
 
