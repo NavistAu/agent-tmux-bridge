@@ -22,6 +22,12 @@ allowed to reach or do.
   nothing at all, and `tb find --plain` dropped every match, because the text
   backend rendered scalars only. Rows now print as aligned columns, headers
   included — an empty table still shows its header row.
+- **Scope**: the no-anchor refusal names `$TMUX_PANE` instead of concluding
+  "tb is not running inside tmux", and points a `tmux run-shell` caller at
+  `TMUX_PANE=#{pane_id} tb ...`. tmux gives a run-shell job — how a key
+  binding invokes tb — `$TMUX` but not `$TMUX_PANE`, so every such binding
+  hit this refusal and the old wording sent the reader hunting for a tmux
+  that was right there. What is reachable is unchanged.
 
 ## [2.0.0] - 2026-08-19
 

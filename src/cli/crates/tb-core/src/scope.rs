@@ -10,10 +10,14 @@
 //! picks, and it cannot be argued with by a flag: `--force` bypasses the
 //! registration gate and the agent-pane guard, but it does **not** widen scope.
 //!
-//! With no `$TMUX_PANE` — Claude running outside tmux — there is no anchor, so
-//! no pane is reachable. Failing closed is the point: the alternative reading
-//! ("no anchor, so allow everything") is exactly the state that caused the
-//! damage.
+//! With no `$TMUX_PANE` there is no anchor, so no pane is reachable. Failing
+//! closed is the point: the alternative reading ("no anchor, so allow
+//! everything") is exactly the state that caused the damage. Two callers land
+//! there — Claude running outside tmux, and a `tmux run-shell` job (which is
+//! how a tmux key binding invokes tb), since tmux gives such a job `$TMUX`
+//! but not `$TMUX_PANE`. The second is why `TcbError::ScopeNoAnchor` names
+//! the variable instead of concluding "not inside tmux": a binding supplies
+//! the anchor itself with `TMUX_PANE=#{pane_id} tb …`.
 //!
 //! Scope gates reads as well as writes. An agent that cannot enumerate a pane
 //! cannot pick one at random.
@@ -357,13 +361,21 @@ mod tests {
         assert!(msg.contains("tb grant scope server"), "{msg}");
     }
 
+    /// The refusal must name `$TMUX_PANE`, not conclude "not inside tmux".
+    /// A `tmux run-shell` job — which is how a key binding calls tb — has
+    /// `$TMUX` set but never `$TMUX_PANE`, so the old wording sent anyone
+    /// debugging a binding looking for a tmux that was right there.
     #[test]
-    fn no_anchor_refusal_explains_the_missing_anchor() {
+    fn no_anchor_refusal_names_the_missing_env_var() {
         let msg = Scope::Nothing.refusal("deploy").to_string();
         assert!(msg.contains("deploy"), "{msg}");
         assert!(
-            msg.contains("not running inside tmux") || msg.contains("no anchor"),
-            "should explain why nothing is reachable: {msg}"
+            msg.contains("TMUX_PANE"),
+            "should name the variable that is missing: {msg}"
+        );
+        assert!(
+            !msg.contains("not running inside tmux"),
+            "must not claim tb is outside tmux — run-shell jobs are inside it: {msg}"
         );
     }
 

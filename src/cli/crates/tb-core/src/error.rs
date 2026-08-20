@@ -76,8 +76,13 @@ pub enum TcbError {
     /// reachable. Distinct from `ScopeRefused` because no grant short of
     /// `server` can fix it.
     ///
+    /// The message names the variable rather than concluding "not inside
+    /// tmux": a `tmux run-shell` job (how a key binding invokes tb) has
+    /// `$TMUX` set and `$TMUX_PANE` unset, so it lands here while sitting
+    /// inside tmux. Such a caller fixes it by passing the anchor —
+    /// `TMUX_PANE=#{pane_id} tb …` — not by asking for a server grant.
     #[error(
-        "pane '{0}' is unreachable — tb is not running inside tmux, so it has no anchor window\n       ask the user to run: tb grant scope server --for 10m"
+        "pane '{0}' is unreachable — $TMUX_PANE is not set, so tb has no anchor window\n       from a tmux run-shell/key binding, pass the anchor: TMUX_PANE=#{{pane_id}} tb ...\n       otherwise ask the user to run: tb grant scope server --for 10m"
     )]
     ScopeNoAnchor(String),
 
