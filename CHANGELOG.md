@@ -12,6 +12,8 @@ allowed to reach or do.
 
 ## [Unreleased]
 
+## [2.0.1] - 2026-08-23
+
 ### Fixed
 
 - `tb mark` refuses an empty (or all-whitespace) codeword instead of storing

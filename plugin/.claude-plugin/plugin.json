@@ -1,6 +1,6 @@
 {
   "name": "claude-tmux-bridge",
-  "version": "2.0.0",
+  "version": "2.0.1",
   "description": "Work alongside users in their tmux sessions — shared workspace for SSH, REPLs, builds, and interactive terminals",
   "author": {
     "name": "Joshua Hogendorn"
