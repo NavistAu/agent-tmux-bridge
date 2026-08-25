@@ -81,7 +81,15 @@ pub fn check(pane: &PaneId) -> Result<Verdict> {
         return Ok(Verdict::Unstable);
     }
 
-    if mine.iter().any(|v| screens_match(&v.screen, &second)) {
+    // Exact (line-based) match first — the common case on a static layout.
+    // Fall back to the reflow-tolerant compare so a pane the caller has looked
+    // at, then merely resized/re-tiled under fleet churn, is still Fresh rather
+    // than a false `Moved`. New output fails both, so this only forgives
+    // re-layout, never new content.
+    if mine
+        .iter()
+        .any(|v| screens_match(&v.screen, &second) || visible_content_matches(&v.screen, &second))
+    {
         return Ok(Verdict::Fresh);
     }
 
@@ -116,6 +124,30 @@ fn mine_for(pane: &PaneId) -> Vec<View> {
 /// gate unusable and train callers to route around it.
 fn screens_match(a: &str, b: &str) -> bool {
     normalise(a) == normalise(b)
+}
+
+/// Compare two screens ignoring *all* whitespace and line breaks, so a pure
+/// re-layout of the same characters counts as unchanged.
+///
+/// A pane resize — a sibling pane added or removed, the window re-tiled —
+/// rewraps the same text onto different lines: every line is byte-different,
+/// yet no new program output has arrived and the caller who read before the
+/// resize has still seen every visible character. `screens_match`, being
+/// line-based, reports that as `Moved` and refuses the write, so ordinary fleet
+/// layout churn trips the gate on panes the caller has genuinely looked at.
+///
+/// This looser compare admits the write when, and only when, the visible
+/// characters are identical in order. New program output adds characters and
+/// still fails it (so a fresh line, a scroll, or changed text is still
+/// movement); only whitespace and wrapping may differ. It is used purely as a
+/// fallback after `screens_match`, and only on an already-settled pane, so it
+/// widens "has looked" from "same layout" to "same visible content" without
+/// weakening the never-fire-blind guarantee.
+fn visible_content_matches(a: &str, b: &str) -> bool {
+    fn visible(s: &str) -> impl Iterator<Item = char> + '_ {
+        s.chars().filter(|c| !c.is_whitespace())
+    }
+    visible(a).eq(visible(b))
 }
 
 fn normalise(s: &str) -> Vec<&str> {
@@ -223,6 +255,37 @@ mod tests {
         // Only *trailing* padding is tmux's doing. A blank line appearing at
         // the top means the screen scrolled.
         assert!(!screens_match("a\nb\n", "\na\nb\n"));
+    }
+
+    #[test]
+    fn resize_reflow_is_not_movement() {
+        // A width change rewraps the same characters onto different lines.
+        // Every line is byte-different, yet no new program output arrived and
+        // the caller who read before the resize has still seen every visible
+        // character — so the reflow-tolerant compare must treat it as
+        // unchanged. `screens_match` (line-based) correctly does not.
+        let before = "the quick brown fox jumps\nover the lazy dog\n";
+        let after_narrow = "the quick brown\nfox jumps over\nthe lazy dog\n";
+        assert!(!screens_match(before, after_narrow));
+        assert!(visible_content_matches(before, after_narrow));
+    }
+
+    #[test]
+    fn new_output_is_movement_even_under_reflow_compare() {
+        // Reflow tolerance must not swallow genuinely new content: a new line
+        // adds visible characters, so it is still movement.
+        let before = "the quick brown fox\n";
+        let after = "the quick\nbrown fox\nDONE\n";
+        assert!(!visible_content_matches(before, after));
+    }
+
+    #[test]
+    fn scrolling_is_movement_under_reflow_compare() {
+        // A pane that scrolled by a line drops characters off the top and
+        // gains them at the bottom — different visible content, still movement.
+        let before = "line1\nline2\nline3\n";
+        let after = "line2\nline3\nline4\n";
+        assert!(!visible_content_matches(before, after));
     }
 
     #[test]

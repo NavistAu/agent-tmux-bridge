@@ -257,6 +257,38 @@ fn re_reading_clears_the_drift_refusal() {
     );
 }
 
+#[test]
+fn a_resize_between_look_and_act_is_not_drift() {
+    // A pane resize — a sibling pane added or removed, the window re-tiled —
+    // rewraps the same text onto different lines: every line is byte-different,
+    // yet no new program output has arrived and the caller who read before the
+    // resize has still seen every visible character. The write must be admitted,
+    // not refused as drift. Fleet layout churn hits this constantly (`td`
+    // adding or removing panes resizes their siblings), which would otherwise
+    // trip the gate on every pane after each topology change.
+    let long = "X".repeat(80);
+    let send_long = format!("tmux send-keys -t $PANE1 'printf \"%s\\n\" {long}' Enter");
+    let results = docker_test(&[
+        TestStep::Tcb(&["mark", "resizer", "--pane", "$PANE1"]),
+        // One long line: wraps at PANE1's width (~59), rewraps when it narrows.
+        TestStep::Shell(&send_long),
+        TestStep::Sleep(700),
+        TestStep::Tcb(&["read", "resizer"]),
+        // Narrow PANE1 so the long line rewraps onto a different row count.
+        TestStep::Shell("tmux resize-pane -t $PANE1 -x 30"),
+        TestStep::Sleep(700),
+        TestStep::Tcb(&["run", "resizer", "echo mine"]),
+    ]);
+    results[0].assert_success(); // mark
+    results[1].assert_success(); // read
+    results[2].assert_success(); // run — admitted despite the reflow
+    assert!(
+        results[2].stdout.contains("mine"),
+        "a pure resize must not refuse the write: {}",
+        results[2].stderr
+    );
+}
+
 // --- a busy pane ---
 
 #[test]

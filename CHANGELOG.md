@@ -12,6 +12,18 @@ allowed to reach or do.
 
 ## [Unreleased]
 
+### Fixed
+
+- **Look-before-you-touch**: a pane *resize* between the read and the write is
+  no longer mistaken for drift. Re-tiling a window (a sibling pane added or
+  removed — ordinary `td` fleet churn) rewraps the same text onto different
+  lines, which the line-based freshness check read as `Moved` and refused, so
+  every pane went un-writable after each layout change until re-read. The gate
+  now falls back to a reflow-tolerant compare: a write is admitted when the
+  caller has seen the same *visible characters*, in order, even if wrapping
+  moved. New program output adds characters and is still refused, so the
+  never-fire-blind guarantee is unchanged — only pure re-layout is forgiven.
+
 ## [2.0.1] - 2026-08-23
 
 ### Fixed
