@@ -23,6 +23,12 @@ allowed to reach or do.
   caller has seen the same *visible characters*, in order, even if wrapping
   moved. New program output adds characters and is still refused, so the
   never-fire-blind guarantee is unchanged — only pure re-layout is forgiven.
+- `ensure-binary.sh` now symlinks the installed `tb`/`tb-vault` into
+  `~/.local/bin` so the bare `tb` the skill invokes actually resolves. The
+  installer runs with `NO_MODIFY_PATH`, so the binaries land in
+  `$CLAUDE_PLUGIN_DATA/bin` — off PATH — and were reachable only by full path.
+  Best-effort and assumes `~/.local/bin` is on PATH; a failure never fails
+  session start.
 
 ## [2.0.1] - 2026-08-23
 

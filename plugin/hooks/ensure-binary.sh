@@ -20,6 +20,19 @@ warn() {
   echo "ensure-binary: $1 — tmux-bridge binaries unavailable this session (will retry next session)." >&2
 }
 
+# Expose the installed binaries on PATH. The installer honors NO_MODIFY_PATH, so
+# `tb`/`tb-vault` land in DATA_DIR/bin — off PATH, so the bare `tb` the skill
+# tells the agent to type would not resolve. Symlink them into ~/.local/bin (the
+# conventional per-user bin dir, assumed on PATH). Best-effort: a failure here
+# never fails session start, it just means the binaries are reachable only by
+# full path.
+link_on_path() {
+  local link_dir="${HOME}/.local/bin"
+  mkdir -p "$link_dir" 2>/dev/null || return 0
+  ln -sf "${BIN_DIR}/tb"       "${link_dir}/tb"       2>/dev/null || true
+  ln -sf "${BIN_DIR}/tb-vault" "${link_dir}/tb-vault" 2>/dev/null || true
+}
+
 mkdir -p "$BIN_DIR"
 
 PLUGIN_VERSION=$(python3 -c "import json; print(json.load(open('${PLUGIN_ROOT}/.claude-plugin/plugin.json'))['version'])" 2>/dev/null) \
@@ -53,6 +66,7 @@ fi
 if [ -x "${BIN_DIR}/tb" ] && [ -x "${BIN_DIR}/tb-vault" ] && [ "$INSTALLED" = "$RESOLVED" ]; then
   # Confirmed installed (via discovery or the still-valid fallback above):
   # only now is it safe to start the once/day throttle clock.
+  link_on_path
   touch "$LAST_CHECK" 2>/dev/null || true
   exit 0
 fi
@@ -92,4 +106,5 @@ for SPEC in "tb:TB" "tb-vault:TB_VAULT"; do
 done
 
 echo "$RESOLVED" > "$VERSION_FILE"
+link_on_path
 touch "$LAST_CHECK" 2>/dev/null || true
