@@ -138,18 +138,22 @@ Two facts bind it:
 
 ### How `tb` decides "target is in my fleet"
 
-On a scoped op, when `@tb_grant_director` is live and `caller_anchor ==
-director`, a target pane is **in scope** iff its **pane id is attested in the
-fleet registry** for `fleet_root` (§3). The registry — not the pane's `@tb_name`
-label — is authoritative, because the label is forgeable (§3) and because `tb`
-reads pane-level options at its `list_panes` chokepoint but does **not** read the
-session/window `@td`/`@td_w` options there (`pane.rs`). The `@tb_name` path is
-carried for display and for the label-under-`fleet_root` sanity check, not as the
-gate.
+The operational gate is a live **fleet-access grant** (the short-lived token
+minted from `@tb_grant_director`, §4) — *not* the director grant directly, which
+reaches nothing itself. When a fleet-access grant for `fleet_root` is live and
+`caller_anchor == director`, a target pane is **in scope** iff its **pane id is
+attested in the fleet registry** for `fleet_root` (§3). The registry — not the
+pane's `@tb_name` label — is authoritative, because the label is forgeable (§3)
+and because `tb` reads pane-level options at its `list_panes` chokepoint but does
+**not** read the session/window `@td`/`@td_w` options there (`pane.rs`). The
+`@tb_name` path is carried for display and for the label-under-`fleet_root`
+sanity check, not as the gate.
 
-Reads, enumeration (`tb list`), and writes are all gated by this membership test
-at the same `list_panes` chokepoint window-scope already funnels through —
-subject to the denylist (§6), which is checked first and overrides it.
+Reads-that-drive, target resolution, and writes are all gated by this membership
+test at the same `list_panes` chokepoint window-scope already funnels through.
+The **denylist (§6) is checked first and overrides membership**; a denied pane is
+unreachable even in-fleet, though it may still appear as a display-only flagged
+row in `tb list` (§6).
 
 ---
 
@@ -262,9 +266,10 @@ The user can mark specific panes **do-not-touch** inside a session the fleet
 otherwise owns — a pane they are actively using, a sensitive shell.
 
 **Enforcement lives in `tb`** (the reach gate), and **deny beats everything** —
-window scope, a fleet grant, `--force`. It is checked **before any grant is
-consulted**, on every op that would *reach* the pane: reads-that-drive, writes,
-and target resolution. (Display-only listing is the one exception — see the
+the default window scope, **any live scope grant (window/session/server)**, a
+fleet grant, and `--force`. It is checked **before any grant is consulted**, on
+every op that would *reach* the pane: reads-that-drive, writes, and target
+resolution. (Display-only listing is the one exception — see the
 visibility note below — so "checked at enumeration" means enumeration *for
 targeting*, not a `tb list` row.)
 
@@ -277,7 +282,8 @@ remove or override one.
 
 - **Add** (`tb deny add <pane>`): to keep add genuinely *self*-restricting
   (review MEDIUM), an agent may deny only a pane already in its own reach — its
-  window scope or its authorized fleet. A deny only ever *removes* reach, so the
+  default window, any live scope grant (window/session/server), or its authorized
+  fleet. A deny only ever *removes* reach, so the
   worst an agent can do is over-deny within reach it already had — a fail-safe
   the human clears — never gain reach. Denying beyond own reach is a
   director/human action.
@@ -364,8 +370,12 @@ shared-console reality.
 2. **Registry shape** — per-root `@tb_fleet_<root>` (lean) vs. one id→root map.
 3. **Director lifetime cap** — is there an absolute max (e.g. 24h) on top of
    fleet/session lifetime, or is fleet/session lifetime the only bound?
-4. **Anchor spoofing** — accept the inherited `$TMUX_PANE` trust level (lean), or
-   invest in a stronger director-identity proof.
+4. **Director-identity proof** — §2 treats a stronger proof than bare
+   `$TMUX_PANE` as *required* (spoofing compounds scope with the director's
+   freshness views). The open part is *which*: bind the grant to the director
+   session's `CLAUDE_PID`/registry entry and have `tb` verify live-session
+   identity (lean), or a different mechanism. This is not "accept vs. invest" —
+   §2 has settled that investing is needed; the question is the form.
 5. **Freshness strengthening** — in scope for this work, or a separate follow-up?
 6. **Multi-director and multi-fleet** — a single `@tb_grant_director` option
    holds one fleet; a second `tb grant director` would overwrite it (review
