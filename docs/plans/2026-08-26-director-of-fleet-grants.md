@@ -29,7 +29,7 @@ The load-bearing consequence for everything below:
 > and "may I write to it *right now*?" (freshness) are **separate gates**, and
 > both always apply. This spec widens **only scope**. The read-before-write
 > freshness gate (`crate::freshness`) stays exactly as load-bearing as today —
-> §6 proposes *strengthening* it for the co-interaction case, never relaxing it.
+> §7 proposes *strengthening* it for the co-interaction case, never relaxing it.
 
 A director grant answers *scope*. It never answers freshness. A pane that is
 in-fleet and reachable is still refused a blind or stale write.
@@ -92,7 +92,8 @@ authorization — "this agent is **director** of this fleet" — living for the
 fleet/session, dying with `td rm` or session exit, failing closed.
 
 This is exactly an access/refresh split (§4): the **director grant is the
-refresh credential**; short scope grants are the access tokens minted from it.
+refresh credential**; short fleet-access grants are the access tokens minted
+from it.
 
 ---
 
@@ -180,9 +181,9 @@ read there):
 
 - When `td` **creates** an object *under a live director grant for that root*,
   the new pane's id is added to `@tb_fleet_<root>`. Created ⇒ attested ⇒
-  reachable.
+  *eligible for reach* (actual reach still needs a live fleet-access grant, §4).
 - A raw `tmux set-option @td …` sets the *label* but **not** the registry entry.
-  Adopted-by-label ⇒ not attested ⇒ **not reachable**. `td list` may show it as
+  Adopted-by-label ⇒ not attested ⇒ **not eligible, never reachable**. `td list` may show it as
   `foreign`/`unattested`, but the director cannot drive it.
 - To bring a **pre-existing** object into the fleet, the human re-runs the
   ceremony (proposed `tb grant adopt <path>` — new vocabulary, §8), which is what
