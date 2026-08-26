@@ -12,6 +12,8 @@ allowed to reach or do.
 
 ## [Unreleased]
 
+## [2.0.2] - 2026-08-26
+
 ### Fixed
 
 - **Look-before-you-touch**: a pane *resize* between the read and the write is

@@ -409,7 +409,7 @@ dependencies = [
 
 [[package]]
 name = "tb"
-version = "2.0.1"
+version = "2.0.2"
 dependencies = [
  "clap",
  "csv",
@@ -421,7 +421,7 @@ dependencies = [
 
 [[package]]
 name = "tb-core"
-version = "2.0.1"
+version = "2.0.2"
 dependencies = [
  "aho-corasick",
  "csv",
@@ -437,7 +437,7 @@ dependencies = [
 
 [[package]]
 name = "tb-vault"
-version = "2.0.1"
+version = "2.0.2"
 dependencies = [
  "nix",
  "serde",
