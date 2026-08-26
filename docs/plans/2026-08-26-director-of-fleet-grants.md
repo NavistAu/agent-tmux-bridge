@@ -121,24 +121,35 @@ Two facts bind it:
   path is label-under this root (`proj`, `proj/build`, `proj/build/w0`…).
 - **`director`** — the `$TMUX_PANE` of the orchestrator session authorized at
   the ceremony. `tb` admits fleet reach only when the caller's own anchor equals
-  this. (Inherited limit: `$TMUX_PANE` is only as trustworthy as it is for
-  today's scope — an agent that sets `TMUX_PANE=%director` in its command line
-  spoofs the anchor. This model is no weaker than today's scope on that axis; it
-  raises cost, it does not make impersonation impossible. Noted, not solved.)
+  this.
+
+  **Spoofing risk — worse here than for plain scope, do not wave it away.**
+  `$TMUX_PANE` is a caller-supplied env var (`TMUX_PANE=%3 tb …`), and it is the
+  key for *two* things at once: scope's anchor (`scope.rs` `anchor_from`) **and**
+  the freshness view's owner (`view.rs`'s `anchor` field, `freshness::mine_for`).
+  So spoofing the director's anchor would inherit both the fleet reach **and**
+  the director's already-"looked" views — defeating scope and freshness together
+  in one move. Today that only leaks one window's worth; under a fleet grant it
+  leaks the whole fleet. This makes a **stronger director-identity proof a real
+  requirement, not an optional nicety** (open question 4): e.g. bind the grant to
+  the director session's `CLAUDE_PID`/registry entry (as `session.rs` already
+  resolves peers) and have `tb` verify the caller's live session identity, not
+  just the env var. Flagged as the model's sharpest unresolved risk.
 
 ### How `tb` decides "target is in my fleet"
 
 On a scoped op, when `@tb_grant_director` is live and `caller_anchor ==
-director`, a target pane is **in scope** iff **both**:
+director`, a target pane is **in scope** iff its **pane id is attested in the
+fleet registry** for `fleet_root` (§3). The registry — not the pane's `@tb_name`
+label — is authoritative, because the label is forgeable (§3) and because `tb`
+reads pane-level options at its `list_panes` chokepoint but does **not** read the
+session/window `@td`/`@td_w` options there (`pane.rs`). The `@tb_name` path is
+carried for display and for the label-under-`fleet_root` sanity check, not as the
+gate.
 
-1. its `td` path (`@tb_name`, or `@td`/`@td_w` for session/window objects) is
-   label-under `fleet_root`; **and**
-2. it is **membership-attested** in the fleet registry (§3) — the label alone is
-   not enough.
-
-Reads, enumeration (`tb list`), and writes are all gated by this, exactly as
-window-scope gates them today. Membership is checked at the same `list_panes`
-chokepoint scope already funnels through.
+Reads, enumeration (`tb list`), and writes are all gated by this membership test
+at the same `list_panes` chokepoint window-scope already funnels through —
+subject to the denylist (§6), which is checked first and overrides it.
 
 ---
 
@@ -154,26 +165,36 @@ being pointed at) vs. an object *adopted* by writing a label onto it after the
 fact (must require the ceremony).
 
 **Mechanism — a grant-owned membership registry.** Membership is authoritative
-in a registry, not in the display label:
+in a registry keyed by **pane id** (the `%N` form `tb` already reads at its
+`list_panes` chokepoint — `@tb_name`/`@tb_ns` per `pane.rs`, *not* the session/
+window `@td`/`@td_w` options, which live off the pane and which `tb` does not
+read there):
 
 ```
-@tb_fleet_<root> = { "%p1", "%p3", "%w0", "%s0", ... }   # attested member ids
+@tb_fleet_<root> = { "%1", "%3", "%7", ... }   # attested member pane ids (%N)
 ```
 
-- When `td` **creates** an object *under a live director grant for that root*, it
-  writes the new object's id into `@tb_fleet_<root>` as part of the same
-  operation that sets `@td`/`@tb_name`. Created ⇒ attested ⇒ reachable.
+- When `td` **creates** an object *under a live director grant for that root*,
+  the new pane's id is added to `@tb_fleet_<root>`. Created ⇒ attested ⇒
+  reachable.
 - A raw `tmux set-option @td …` sets the *label* but **not** the registry entry.
   Adopted-by-label ⇒ not attested ⇒ **not reachable**. `td list` may show it as
   `foreign`/`unattested`, but the director cannot drive it.
 - To bring a **pre-existing** object into the fleet, the human re-runs the
-  ceremony (`tb grant adopt <path>`), which is what authorizes writing that id
-  into the registry. Adoption is a human act, by construction.
+  ceremony (proposed `tb grant adopt <path>` — new vocabulary, §8), which is what
+  authorizes adding that id to the registry. Adoption is a human act, by
+  construction.
 
-The registry is a server option, so forging it needs raw tmux — hook-denied from
-the agent's Bash exactly as `@tb_grant_scope` is (§5). `td` writing it is
-trusted for the same reason `tb` writing `@tb_grant_scope` is trusted: reach to
-tmux is *through the trusted binaries or not at all*.
+**Who writes the registry — keep `tb` the sole grant-state writer (HIGH from
+review).** Grant state is higher-privilege than the plain `@td`/`@tb_name`
+*labels* `td` already sets (`tmux_topo.rs`). Making `td` write grant state
+directly would add a second trusted writer — a new trust root, which §5 forbids.
+So the registry write goes **through `tb`**: `td`, at creation, calls `tb` to
+attest the new pane, and `tb` writes `@tb_fleet_<root>` **only if** a live
+director grant for that root already exists. `tb` stays the one binary that
+writes grant options; `td` merely requests attestation within an
+already-authorized fleet. Forging the registry still needs raw tmux, hook-denied
+from the agent's Bash exactly as `@tb_grant_scope` is (§5).
 
 Open question for review: registry keyed per-root (`@tb_fleet_<root>`) vs. a
 single `@tb_fleet` map of id→root. Per-root is simpler to revoke by fleet; the
@@ -185,8 +206,15 @@ single map is easier to enumerate. Leaning per-root.
 
 Folds the refresh-token sketch under the fleet model. Two credentials:
 
-- **Access** = the existing short-lived `@tb_grant_scope`, but its "level" is the
-  fleet (§2), TTL ~10–15m. It is the only thing that actually gates ops.
+- **Access** = a short-lived fleet-access grant, TTL ~10–15m — the only thing
+  that actually gates ops. It is **not** an overload of today's `@tb_grant_scope`:
+  that grant is a single global `level` from the closed set `window|session|
+  server` (`scope.rs` `ScopeLevel`, `grant.rs`), with no "fleet" member and no
+  place for a root label. Fleet access needs a **new representation** — either a
+  new `ScopeLevel::Fleet { root }` variant threaded through `Scope::contains`, or
+  a distinct option `@tb_grant_fleet_access = {"root":…,"expires":…}`. The spec
+  does not pick one; it only records that reusing the existing scope level is
+  wrong.
 - **Refresh** = `@tb_grant_director` (§2). Long-but-bounded, revocable, mints
   access, reaches nothing itself.
 
@@ -194,7 +222,10 @@ Folds the refresh-token sketch under the fleet model. Two credentials:
 a live director grant exists, `tb` silently mints a fresh short fleet-access
 grant — *after* re-checking, and **failing closed** if any check fails:
 
-- a tmux client is attached (per `scope-and-grants.md`'s "no client → refuse");
+- a client is attached **and viewing the director's window** — matching the
+  existing challenge rule (`tmux.rs`'s client check requires a client on the
+  requesting pane's window), since for a *silent* renewal "any client somewhere"
+  proves too little (review LOW);
 - the `director` anchor pane still exists and is a live session;
 - the fleet root still exists (`td rm` of the root ⇒ no renewal ⇒ reach drains);
 - the director grant is unexpired and unrevoked.
@@ -218,8 +249,10 @@ Everything above is a **tmux server option** — `@tb_grant_director`,
 grant unlocks," so the `block-raw-tmux` hook is the single lock over all of it.
 The circular dependency (the grant's lock is the hook) is unchanged: it holds
 exactly as long as the hook holds, and the same-uid limits stated there apply
-here too. **No new lock, no new trust root** — that is the point of storing fleet
-state the same way.
+here too. **No new lock, no new trust root**: `tb` remains the *only* writer of
+grant state — the membership registry included — with `td` merely requesting
+attestation (§3), so the set of binaries trusted to write grant options does not
+grow. That is the point of storing fleet state the same way.
 
 ---
 
@@ -229,27 +262,48 @@ The user can mark specific panes **do-not-touch** inside a session the fleet
 otherwise owns — a pane they are actively using, a sensitive shell.
 
 **Enforcement lives in `tb`** (the reach gate), and **deny beats everything** —
-window scope, a fleet grant, `--force`. It is checked at **every op, including
-reads and enumeration**, before any grant is consulted.
+window scope, a fleet grant, `--force`. It is checked **before any grant is
+consulted**, on every op that would *reach* the pane: reads-that-drive, writes,
+and target resolution. (Display-only listing is the one exception — see the
+visibility note below — so "checked at enumeration" means enumeration *for
+targeting*, not a `tb list` row.)
 
 ```
-@tb_deny = { "%p7", "%p9", ... }    # server option, same lock as §5
+@tb_deny = { "%7", "%9", ... }    # server option (pane ids, %N), same lock as §5
 ```
 
-**Hard asymmetry (required):** an agent may **add** a pane to the denylist
-(`tb deny add <pane>` — self-restriction is always safe) but may **never** remove
-or override one. Removal is **human-only**: the ceremony (`tb grant undeny`, code
-round-trip) or the human's own shell (raw tmux, which is theirs to use). `tb`
-refuses a remove issued in agent context regardless of any grant. Because the
-option is hook-locked, an agent cannot raw-tmux its way around the refusal.
+**Hard asymmetry (required):** an agent may **add** a deny but may **never**
+remove or override one.
+
+- **Add** (`tb deny add <pane>`): to keep add genuinely *self*-restricting
+  (review MEDIUM), an agent may deny only a pane already in its own reach — its
+  window scope or its authorized fleet. A deny only ever *removes* reach, so the
+  worst an agent can do is over-deny within reach it already had — a fail-safe
+  the human clears — never gain reach. Denying beyond own reach is a
+  director/human action.
+- **Remove**: human-gated only. "Human-only" means gated by the code round-trip —
+  the human reads a popup code and the agent may type the `--confirm`, exactly as
+  `scope-and-grants.md`'s challenge already works (it is the *code*, not the
+  keystroke, that is human) — or done from the human's own shell. `tb` refuses a
+  bare agent-context remove.
+- **Raw-tmux carve-out (review HIGH):** a live raw-tmux grant must **not** unlock
+  deny removal. The `block-raw-tmux` hook today allows any raw tmux while a
+  raw-tmux grant is live (`tb grant --consume-raw-tmux`, `block-raw-tmux.sh`),
+  which would let an agent `set-option -u @tb_deny` around this gate. The hook
+  must special-case `@tb_deny`: **no raw-tmux grant ever covers a `set-option`/
+  `-u` touching `@tb_deny`.** Removal stays the deny-specific ceremony or the
+  human's own shell — never a general raw-tmux grant.
 
 **Visible-but-untouchable vs. invisible (to evaluate):** leaning
-**visible-but-untouchable** — `td list`/`tb list` still show the pane (the
-orchestrator must reason about topology and route around it knowingly), but every
-`tb` read/drive/enumerate-for-targeting refuses it with a clear "denied by the
-user" reason. Fully invisible hides its existence, which is safer against
-information leak but blinds the orchestrator to why a slot is occupied. Trade-off
-is the user's call; flagged.
+**visible-but-untouchable** — `td list`/`tb list` still show the pane as a
+**display-only row flagged `denied`** (a name/kind/deny-flag line, never its
+screen contents), so the orchestrator can reason about topology and route around
+it knowingly, while every `tb` read-that-drives / drive / target-resolution
+refuses it with a clear "denied by the user" reason. This is the resolution of
+the enumeration question above: a flagged `list` row leaks nothing the deny is
+meant to protect (no screen), whereas *reaching* the pane is blocked. Fully
+invisible hides even the row — safer against information leak, but blinds the
+orchestrator to why a slot is occupied. Trade-off is the user's call; flagged.
 
 Labeling UX (whether the human types `td deny <path>` or `tb deny <pane>`) is
 cosmetic — enforcement is `tb`'s either way. Leaning `tb deny` since `tb` owns
@@ -257,13 +311,25 @@ enforcement and the denylist is pane-level.
 
 ---
 
-## 7. What stays exactly as today (non-negotiable, per §0)
+## 7. What stays load-bearing (per §0) — and the one guard that must change
 
 - **Freshness** gates every write independently of scope. In-fleet does not mean
-  writable-now.
-- **Agent-pane guard**: a fleet pane running another live Claude session is still
-  addressed by `SendMessage`, not driven.
+  writable-now. Unchanged.
 - **`--force`** still never widens scope, and now also never overrides a deny.
+- **Agent-pane guard — needs a scoped read carve-out (review HIGH).** Today
+  `send`/`read`/`run`/`start`/`watch`/`submit` all refuse on a pane resolved to
+  another live Claude session, naming the peer for `SendMessage` (per the tb
+  SKILL). But §0.5's motivating case *is* the director **reading** a worker's
+  agent pane to spot a stall — so "the agent-pane guard stays exactly as today"
+  would block the whole point. The resolution keeps driving locked and opens only
+  monitoring: for the **director**, on a pane in **its own fleet**, the
+  *read-only* verbs (`read`/`watch`/`status`) are **admitted** on an agent pane
+  for stall-detection; the *driving* verbs (`send`/`run`/`start`/`submit`/
+  `signal`) stay refused with the SendMessage pointer, unless the rare unstick
+  goes through the ordinary `--force` path a human would use. Reads reveal the
+  stall; messaging (or a deliberate `--force`) clears it. This is the single
+  guard this work must loosen, and it loosens **reads only**, **fleet-scoped**,
+  **director-only**.
 
 ### Proposed freshness sizing (for monitoring/unsticking, §0.5)
 
@@ -301,12 +367,25 @@ shared-console reality.
 4. **Anchor spoofing** — accept the inherited `$TMUX_PANE` trust level (lean), or
    invest in a stronger director-identity proof.
 5. **Freshness strengthening** — in scope for this work, or a separate follow-up?
-6. **Multi-director** — one director per fleet (lean), or may a fleet have
-   several authorized director anchors (e.g. an orchestrator + a human console)?
+6. **Multi-director and multi-fleet** — a single `@tb_grant_director` option
+   holds one fleet; a second `tb grant director` would overwrite it (review
+   MEDIUM). Options: key the grant per-root (`@tb_grant_director_<root>`, matching
+   the per-root registry) to allow concurrent fleets, and/or allow several
+   director anchors per fleet (an orchestrator + a human console). Leaning
+   per-root grants, one director anchor each.
 7. **Role-based auto-deny** — should a `planner`-role pane be denylisted for
    fleet *writes* automatically on creation (readable for stall-detection,
    undrivable), or is deny always an explicit human act? Leaning
    auto-deny-writes for planners, since that matches the shared-console intent.
+
+## A note on vocabulary
+
+The command names here — `tb grant director`, `tb grant adopt`, `tb grant revoke
+director`, `tb deny add`, and deny removal by ceremony — are **proposed**, not
+existing `tb` subcommands. Only the tmux option names (`@td`, `@td_w`,
+`@tb_name`, `@tb_ns`) and the existing grant mechanics are current;
+`@tb_grant_director`, `@tb_grant_fleet_access`, `@tb_fleet_<root>`, and `@tb_deny`
+are new state this spec introduces. Naming is settled at build time, not here.
 
 ## Verdict (draft)
 
