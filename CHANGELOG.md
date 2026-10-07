@@ -12,6 +12,15 @@ allowed to reach or do.
 
 ## [Unreleased]
 
+## [2.0.3] - 2026-10-07
+
+### Fixed
+
+- The plugin is now named `tmux-bridge` (it was `claude-tmux-bridge`). Claude Code reserves the
+  `claude-` prefix for its own plugins and refuses it in a third party's
+  manifest. Existing installs: uninstall `claude-tmux-bridge@navistau`, then install
+  `tmux-bridge@navistau`.
+
 ## [2.0.2] - 2026-08-26
 
 ### Fixed
