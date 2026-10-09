@@ -7,9 +7,9 @@
 //!
 //! **The agent can run `tb grant`, so `tb grant` cannot be allowed to issue on
 //! its own say-so.** Issuing is a two-step challenge: the first call displays a
-//! code on the attached tmux client's screen and grants nothing; a second call
-//! must echo that code back. The agent has no command that reads a popup or the
-//! status line, and with raw tmux denied it has no other route to the code, so
+//! code in the tmux chrome of the requesting pane (the `@tb_grant` pane option)
+//! and grants nothing; a second call must echo that code back. The agent has no
+//! command that reads pane options or the status line, and with raw tmux denied it has no other route to the code, so
 //! it must ask the human to read it out.
 //!
 //! State lives in tmux **server options**, not files — see
@@ -17,6 +17,7 @@
 //! whole arrangement (same uid, no sandbox).
 
 use crate::error::{Result, TcbError};
+use crate::pane_id::PaneId;
 use crate::tmux;
 use serde::{Deserialize, Serialize};
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -24,11 +25,13 @@ use std::time::{SystemTime, UNIX_EPOCH};
 const OPT_SCOPE: &str = "@tb_grant_scope";
 const OPT_RAW_TMUX: &str = "@tb_grant_raw_tmux";
 const OPT_PENDING: &str = "@tb_grant_pending";
+/// Pane option carrying the pending code, for `#{@tb_grant}` in a tmux format.
+const OPT_CHROME: &str = "@tb_grant";
 
-/// How long an unconfirmed challenge stays valid. Long enough for the agent to
-/// ask and the human to read a code off their screen; short enough that a
-/// forgotten challenge does not linger.
-const PENDING_TTL_SECS: u64 = 120;
+/// How long an unconfirmed challenge stays valid. The code sits in the window's
+/// chrome until the human next looks at it, so this is minutes, not seconds;
+/// still short enough that a forgotten challenge does not linger.
+const PENDING_TTL_SECS: u64 = 600;
 
 /// Code alphabet. Excludes `I`, `L`, `O`, `0` and `1`, which are the pairs a
 /// human misreads aloud off a terminal.
@@ -92,6 +95,9 @@ pub struct Pending {
     pub limit: Limit,
     /// Unix seconds after which the challenge itself is dead.
     pub expires: u64,
+    /// Pane whose chrome shows the code.
+    #[serde(default)]
+    pub pane: Option<PaneId>,
 }
 
 fn now() -> u64 {
@@ -274,63 +280,62 @@ fn generate_code() -> Result<String> {
     Ok(out)
 }
 
-/// Step one of issuing: display a code on the human's screen and store the
-/// challenge. **Grants nothing.** Returns the pending record so the caller can
-/// report what is being asked for (never the code — that must not reach
+/// Step one of issuing: show a code in the requesting pane's chrome and store
+/// the challenge. **Grants nothing.** Returns the pending record so the caller
+/// can report what is being asked for (never the code — that must not reach
 /// stdout, or the agent could read it there).
 ///
-/// Refuses when no tmux client is attached: with nowhere to deliver the code,
+/// Refuses when no tmux client is attached: with nowhere to show the code,
 /// issuing anyway would mean issuing unchallenged.
 ///
-/// The popup must land in front of the human, on a client displaying the
-/// requesting pane's window — anywhere else it is a contextless interrupt
-/// they cannot evaluate. The human may be in another window right now (they
-/// cannot see the agent asking, either), so this blocks, polling until they
-/// switch to the window, and gives up after `wait_secs`.
-pub fn issue_challenge(kind: GrantKind, limit: Limit, wait_secs: u64) -> Result<Pending> {
+/// The code is a pane user option (`@tb_grant`) on the requesting pane, so it
+/// appears wherever the user's tmux formats render it, whenever they next look
+/// at that window. tb returns immediately; the option is cleared on confirm,
+/// revoke, or (by a tmux-side timer) when the challenge expires.
+pub fn issue_challenge(kind: GrantKind, limit: Limit) -> Result<Pending> {
     if !tmux::has_attached_client()? {
         return Err(TcbError::GrantNoClient);
     }
     let anchor = crate::scope::anchor().ok_or(TcbError::GrantNoClient)?;
-    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(wait_secs);
-    let clients = loop {
-        let c = tmux::clients_showing_pane(&anchor)?;
-        if !c.is_empty() {
-            break c;
-        }
-        if std::time::Instant::now() >= deadline {
-            return Err(TcbError::GrantNotVisible);
-        }
-        std::thread::sleep(std::time::Duration::from_millis(500));
-    };
+    let anchor = PaneId::parse(&anchor)?;
+    clear_pending()?;
     let pending = Pending {
         code: generate_code()?,
         kind,
         limit,
         expires: now() + PENDING_TTL_SECS,
+        pane: Some(anchor.clone()),
     };
     let json = serde_json::to_string(&pending)
         .map_err(|e| TcbError::TmuxCommand(format!("serialising grant challenge: {e}")))?;
     tmux::set_server_option(OPT_PENDING, &json)?;
 
-    let what = pending.kind.command();
-    // Into the tmux paste buffer (never the system clipboard — see set_buffer)
-    // so the human can paste the code instead of memorising it. Best-effort:
-    // the popup alone is a complete delivery, so a buffer failure is not one.
-    let _ = tmux::set_buffer(&pending.code);
-    let text = format!(
-        "Claude is asking for:\n  {what}\n  ({})\n\nConfirmation code:  {}\n(also in the tmux paste buffer: {})\n\nThe code stays valid for 2 minutes after you close this.\nRead it back only if you asked for this.\nPress Enter to close.",
-        describe_limit(&pending.limit),
-        pending.code,
-        tmux::paste_binding_hint()
-    );
-    // Only on clients already viewing this window (checked above), and
-    // spawned rather than awaited — tb returns awaiting-confirmation
-    // immediately instead of wedging until the popup is dismissed.
-    for client in &clients {
-        tmux::display_popup_on_client(client, " tb grant ", &text)?;
-    }
+    let text = chrome_text(&pending);
+    tmux::set_pane_option(&anchor, OPT_CHROME, &text)?;
+    tmux::unset_pane_option_later(&anchor, OPT_CHROME, &text, PENDING_TTL_SECS)?;
     Ok(pending)
+}
+
+/// What the chrome shows: the code and what it would unlock. Only characters
+/// that are inert in tmux formats and shell quoting.
+fn chrome_text(p: &Pending) -> String {
+    format!(
+        "{} = {} ({})",
+        p.code,
+        p.kind.command(),
+        describe_limit(&p.limit)
+    )
+}
+
+/// Drop any outstanding challenge and its chrome.
+fn clear_pending() -> Result<()> {
+    if let Some(json) = tmux::get_server_option(OPT_PENDING)?
+        && let Ok(p) = serde_json::from_str::<Pending>(&json)
+        && let Some(pane) = p.pane
+    {
+        let _ = tmux::unset_pane_option(&pane, OPT_CHROME);
+    }
+    tmux::unset_server_option(OPT_PENDING)
 }
 
 /// Step two: exchange a code for the grant it stands for.
@@ -346,7 +351,7 @@ pub fn confirm(code: &str) -> Result<Grant> {
     // Clear first, unconditionally: a wrong guess must not leave the challenge
     // standing for a second attempt, and neither must a serialisation failure
     // further down.
-    tmux::unset_server_option(OPT_PENDING)?;
+    clear_pending()?;
 
     if now() > pending.expires {
         return Err(TcbError::GrantChallengeExpired);
@@ -437,11 +442,10 @@ pub fn revoke(kind: &GrantKind) -> Result<()> {
 pub fn revoke_all() -> Result<()> {
     tmux::unset_server_option(OPT_SCOPE)?;
     tmux::unset_server_option(OPT_RAW_TMUX)?;
-    tmux::unset_server_option(OPT_PENDING)?;
-    Ok(())
+    clear_pending()
 }
 
-/// Human-readable bound, for the challenge popup and `--status`.
+/// Human-readable bound, for the challenge chrome and `--status`.
 pub fn describe_limit(limit: &Limit) -> String {
     match limit {
         Limit::Uses(1) => "1 use".to_string(),
@@ -467,6 +471,25 @@ pub fn describe_limit(limit: &Limit) -> String {
 mod tests {
     use super::*;
     use crate::scope::ScopeLevel;
+
+    #[test]
+    fn chrome_text_leads_with_code_and_names_the_grant() {
+        let p = Pending {
+            code: "K7QM2X".into(),
+            kind: GrantKind::RawTmux,
+            limit: Limit::Uses(3),
+            expires: 0,
+            pane: None,
+        };
+        assert_eq!(chrome_text(&p), "K7QM2X = tb grant raw-tmux (3 uses)");
+    }
+
+    #[test]
+    fn pending_without_pane_field_still_parses() {
+        let old = r#"{"code":"K7QM2X","kind":"raw-tmux","limit":{"uses":1},"expires":5}"#;
+        let p: Pending = serde_json::from_str(old).unwrap();
+        assert_eq!(p.pane, None);
+    }
 
     // --- limit parsing: pure, no tmux involved ---
 

@@ -12,6 +12,19 @@ allowed to reach or do.
 
 ## [Unreleased]
 
+### Changed
+
+- **Grants**: the confirmation code is no longer shown in a `display-popup`
+  that blocked on the user viewing the window and timed out unseen. `tb grant`
+  now sets the pane option `@tb_grant` on the requesting pane (e.g.
+  `K7QM2X = tb grant scope session (10m remaining)`) and returns immediately.
+  Render it in your tmux config, e.g. add
+  `#{?@tb_grant,#[fg=#080808]#[bg=#ffaf00]#[bold] #{@tb_grant} #[none],}` to
+  `pane-border-format` (or `window-status-format`/`status-right`). The challenge now stays valid
+  **10 minutes** (was 2) and the option is cleared on confirm, wrong code,
+  `--revoke-all` or expiry. The code is still never printed to the agent.
+  The `--timeout` flag on `tb grant` is removed (nothing waits any more).
+
 ## [2.0.3] - 2026-10-07
 
 ### Fixed

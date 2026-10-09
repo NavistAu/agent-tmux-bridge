@@ -59,7 +59,7 @@ Stored as tmux **server options**, not files:
 
 - `@tb_grant_scope` — `{"level":"session","expires":1765000000}`
 - `@tb_grant_raw_tmux` — `{"uses":3}` or `{"expires":1765000000}`
-- `@tb_grant_pending` — `{"code":"K7QM2X","kind":"...","expires":<now+120>}`
+- `@tb_grant_pending` — `{"code":"K7QM2X","kind":"...","expires":<now+600>,"pane":"%3"}`
 
 A file is forged with one `echo`. A tmux server option is forged with raw
 tmux — which is the thing the grant unlocks. The grant's lock is the hook, so
@@ -72,12 +72,15 @@ proof: it holds exactly as long as the hook holds.
 
 1. Agent runs `tb grant scope session --for 10m`. Nothing is granted.
 2. tb generates a 6-character code, stores it in `@tb_grant_pending` with a
-   120s expiry, and displays it via `tmux display-popup` on the attached
-   client. The code goes to the human's screen, never to stdout.
+   600s expiry, and shows it in the requesting pane's chrome as the pane
+   option `@tb_grant` (rendered by the user's `pane-border-format`/status
+   format). No popup, no waiting: the user reads it whenever they next look at
+   the window. The option is cleared on confirm, revoke, or expiry (a
+   tmux-side `run-shell -b` timer). The code never goes to stdout.
 3. tb prints: ask the user to read the code back.
 4. Agent runs `tb grant --confirm K7QM2X`. The grant is written.
 
-The agent has no command that reads a popup or the status line, and with raw
+The agent has no command that reads pane options or the status line, and with raw
 tmux denied it has no other route to the code. It must ask.
 
 - Wrong code clears the pending grant outright. No retries, no guessing.
@@ -145,10 +148,10 @@ A `PreToolUse(Bash)` regex is a guardrail, not a sandbox:
 
 ## Not verified
 
-`display_to_client` — the popup that carries the confirmation code. It needs an
-attached tmux client, which the container has none of, so the delivery path is
-covered only by the refusal that fires in its absence. The `display-popup` →
-`display-message` fallback for tmux < 3.2 is likewise unexercised.
+The chrome delivery of the confirmation code (`@tb_grant` pane option plus the
+expiry timer). It needs an attached tmux client, which the container has none
+of; it was exercised by hand against a real attached client, and in the
+container only the no-client refusal is covered.
 
 ## Two over-blocking bugs found by using it
 

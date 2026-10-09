@@ -123,7 +123,7 @@ The full command surface, its refusal rules, and the workflows built on it (agen
 | `pane 'x' is still changing` | same commands | The pane is mid-draw or a command is running — `tb watch`/`tb await` instead of retrying immediately. |
 | `pane 'x' is outside your window scope` | any pane-targeted command | The pane isn't in the agent's own tmux window and no grant covers it — ask the user for `tb grant scope <window\|session\|server>`. |
 | refusal naming a `peer` | `send`/`read`/`run`/`start`/`watch`/`submit` on an agent pane | The pane resolves to another live Claude Code session — use `SendMessage` to the named peer instead. |
-| `status=awaiting-confirmation` | `tb grant …` | A confirmation code was shown on the user's own screen; ask them to read it back, then run `tb grant --confirm <CODE>`. |
+| `status=awaiting-confirmation` | `tb grant …` | A confirmation code (valid 10 minutes) is showing in the pane's tmux chrome as the `@tb_grant` pane option; ask the user to type it back, then run `tb grant --confirm <CODE>`. To see it, add `#{?@tb_grant,#[fg=#080808]#[bg=#ffaf00]#[bold] #{@tb_grant} #[none],}` to your `pane-border-format` (or status format). |
 | `ensure-binary: <what failed> — tmux-bridge binaries unavailable this session (will retry next session).` | `SessionStart` hook, stderr | The binary install/update failed (offline, download error, a mismatched attestation, ...); session start still proceeds, and the next session retries. |
 
 ## Troubleshooting
@@ -137,7 +137,7 @@ The full command surface, its refusal rules, and the workflows built on it (agen
 
 ## Design constraints
 
-Scope and the look-before-you-touch check are enforced in the CLI, not left as documented conventions an agent could ignore — a pane outside scope, or unread, is refused by `tb` itself regardless of what the agent's own reasoning concludes. Neither check can be satisfied by the agent alone: scope only widens via a grant the user confirms on their own screen, using a code `tb` never shows the agent.
+Scope and the look-before-you-touch check are enforced in the CLI, not left as documented conventions an agent could ignore — a pane outside scope, or unread, is refused by `tb` itself regardless of what the agent's own reasoning concludes. Neither check can be satisfied by the agent alone: scope only widens via a grant the user confirms from their own tmux chrome, using a code `tb` never shows the agent.
 
 The agent-pane guard is best-effort by design: it only fires on a pane that currently resolves to a live entry in Claude Code's own session registry, so a session mid-turn, or one predating cross-session messaging, isn't detected. This is a known, accepted gap rather than a bug — the guard exists to catch the common case (screen-scraping a peer that could instead be messaged), not to prove a pane's safety in general.
 

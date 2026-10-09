@@ -314,8 +314,8 @@ enum Commands {
 
     /// Widen tb past its defaults (window scope, raw tmux denied).
     ///
-    /// Requesting a grant displays a confirmation code on the user's screen and
-    /// grants nothing. Ask the user to read the code out, then
+    /// Requesting a grant shows a confirmation code in this window's tmux chrome
+    /// and grants nothing. Ask the user to type the code back, then
     /// `tb grant --confirm <CODE>`. You cannot grant yourself anything.
     Grant {
         #[command(subcommand)]
@@ -337,11 +337,6 @@ enum Commands {
         /// PreToolUse hook, not for interactive use.
         #[arg(long, hide = true)]
         consume_raw_tmux: bool,
-
-        /// When requesting: how long to wait for the user to be viewing this
-        /// window before giving up (30s, 10m)
-        #[arg(long, value_name = "DURATION", default_value = "60s", global = true)]
-        timeout: String,
     },
 }
 
@@ -614,7 +609,6 @@ fn main() {
             status,
             revoke_all,
             consume_raw_tmux,
-            timeout,
         } => {
             // The hook path exits directly on a status code and never renders,
             // so it is checked before anything builds an OutputCtx.
@@ -650,11 +644,7 @@ fn main() {
                     Ok(l) => l,
                     Err(e) => tb_core::output::print_error(&e.to_string()),
                 };
-                let wait_secs = match tb_core::grant::parse_duration(&timeout) {
-                    Ok(s) => s,
-                    Err(e) => tb_core::output::print_error(&e.to_string()),
-                };
-                commands::grant::request(kind, limit, wait_secs, &ctx);
+                commands::grant::request(kind, limit, &ctx);
             }
         }
     }

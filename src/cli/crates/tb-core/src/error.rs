@@ -120,11 +120,6 @@ pub enum TcbError {
     )]
     GrantNoClient,
 
-    #[error(
-        "the user never viewed this window, so the confirmation popup was never shown — grant refused\n       the request waits for the user to switch to this window; retry when they are around, or pass a longer --timeout"
-    )]
-    GrantNotVisible,
-
     #[error("no grant is awaiting confirmation — run `tb grant <kind>` first to get a code")]
     GrantNoPending,
 

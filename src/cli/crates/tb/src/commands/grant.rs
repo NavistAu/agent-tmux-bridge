@@ -8,10 +8,9 @@ use tb_core::grant::{self, GrantKind, Limit};
 use tb_core::output::{GrantResponse, OutputCtx, emit};
 use tb_core::scope::ScopeLevel;
 
-/// Ask for a grant. Displays a code on the user's screen; grants nothing.
-/// Blocks up to `wait_secs` for the user to be viewing this window first.
-pub fn request(kind: GrantKind, limit: Limit, wait_secs: u64, ctx: &OutputCtx) {
-    let pending = match grant::issue_challenge(kind, limit, wait_secs) {
+/// Ask for a grant. Shows a code in the pane's tmux chrome; grants nothing.
+pub fn request(kind: GrantKind, limit: Limit, ctx: &OutputCtx) {
+    let pending = match grant::issue_challenge(kind, limit) {
         Ok(p) => p,
         Err(e) => tb_core::output::print_error(&e.to_string()),
     };
@@ -24,7 +23,7 @@ pub fn request(kind: GrantKind, limit: Limit, wait_secs: u64, ctx: &OutputCtx) {
             // agent would simply read it back to itself and the round trip
             // would prove nothing.
             note: Some(
-                "A confirmation code is on the user's screen. Ask them to read it out, then run `tb grant --confirm <CODE>`. Do not proceed without it."
+                "A confirmation code is showing in this window's tmux chrome (valid 10 minutes). Ask the user to type it back to you, then run `tb grant --confirm <CODE>`. Do not proceed without it."
                     .to_string(),
             ),
         },

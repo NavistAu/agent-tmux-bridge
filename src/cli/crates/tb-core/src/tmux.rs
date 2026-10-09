@@ -174,91 +174,16 @@ pub fn has_attached_client() -> Result<bool> {
     }
 }
 
-/// Push text onto the tmux paste-buffer stack, so the human can paste it with
-/// their paste-buffer binding. Deliberately NOT the system clipboard (no
-/// `-w`/OSC52): the system clipboard is agent-readable via `pbpaste`, which
-/// would let an agent read a grant code back; tmux buffers are only reachable
-/// via raw tmux, which the hook denies.
-pub fn set_buffer(text: &str) -> Result<()> {
-    tmux_cmd(&["set-buffer", text])?;
-    Ok(())
-}
-
-/// The user's actual paste key, phrased for a popup ("prefix + p"). Queries
-/// the live prefix key table rather than assuming tmux's default `]` — config
-/// frameworks (e.g. oh-my-tmux) rebind paste-buffer routinely. Falls back to
-/// naming the command when no prefix-table binding is found.
-pub fn paste_binding_hint() -> String {
-    if let Ok(keys) = tmux_cmd(&["list-keys", "-T", "prefix"]) {
-        for line in keys.lines() {
-            // e.g. `bind-key -T prefix p paste-buffer -p`
-            let mut words = line.split_whitespace();
-            if words.next() != Some("bind-key") {
-                continue;
-            }
-            let rest: Vec<&str> = words.collect();
-            if let Some(pos) = rest.iter().position(|w| *w == "paste-buffer")
-                && pos >= 1
-                && rest.get(pos.wrapping_sub(2)).copied() == Some("prefix")
-            {
-                return format!("paste with prefix + {}", rest[pos - 1]);
-            }
-        }
-    }
-    "paste it with your tmux paste-buffer binding".to_string()
-}
-
-/// Names of the attached clients currently displaying the window that
-/// contains `pane`. Empty when the user is looking elsewhere — a popup shown
-/// then would be a contextless interrupt, so callers should refuse instead.
-///
-/// A tmux client always displays its session's active window, so matching
-/// that window's id against the pane's window id answers "can the user see
-/// the pane asking?".
-pub fn clients_showing_pane(pane: &str) -> Result<Vec<String>> {
-    let win = tmux_cmd(&["display-message", "-t", pane, "-p", "#{window_id}"])?;
-    let win = win.trim().to_string();
-    let clients = tmux_cmd(&["list-clients", "-F", "#{client_name}\t#{window_id}"])?;
-    Ok(clients
-        .lines()
-        .filter_map(|l| {
-            let (name, w) = l.split_once('\t')?;
-            (w == win && !name.is_empty()).then(|| name.to_string())
-        })
-        .collect())
-}
-
-/// Show `text` in a popup on a specific client, where the agent cannot read
-/// it back — tb exposes no command that captures a popup.
-///
-/// The popup is spawned and NOT waited on: `display-popup` blocks until the
-/// popup is dismissed, and tb must return (the requesting agent's turn would
-/// otherwise wedge until a human notices). Requires tmux >= 3.2; on older
-/// tmux the spawned command fails silently inside the server and nothing is
-/// shown.
-pub fn display_popup_on_client(client: &str, title: &str, text: &str) -> Result<()> {
-    let body = format!("printf '%s\\n' {}; read _", shell_quote(text));
-    Command::new("tmux")
-        .args([
-            "display-popup",
-            "-c",
-            client,
-            "-w",
-            "56",
-            "-h",
-            "12",
-            "-T",
-            title,
-            "-E",
-            "sh",
-            "-c",
-            &body,
-        ])
-        .stdin(std::process::Stdio::null())
-        .stdout(std::process::Stdio::null())
-        .stderr(std::process::Stdio::null())
-        .spawn()
-        .map_err(TcbError::Io)?;
+/// Ask the tmux server to unset `option` on `pane` after `secs`, but only if it
+/// still holds `value` (a newer challenge on the same pane is left alone).
+/// Runs inside the server via `run-shell -b`, so it outlives this process.
+pub fn unset_pane_option_later(pane: &PaneId, option: &str, value: &str, secs: u64) -> Result<()> {
+    let cond = format!("#{{==:#{{{option}}},{value}}}");
+    let cond = shell_quote(&cond);
+    let script = format!(
+        "sleep {secs}; tmux if-shell -t {pane} -F {cond} 'set-option -p -u -t {pane} {option}'"
+    );
+    tmux_cmd(&["run-shell", "-b", &script])?;
     Ok(())
 }
 
