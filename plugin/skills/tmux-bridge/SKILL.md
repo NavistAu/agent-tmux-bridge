@@ -123,13 +123,14 @@ What satisfies it — anything that put the pane's screen in front of you:
 - `tb read <name>` — the explicit way to look.
 - `tb run` / `tb send` / `tb watch` — each leaves a recorded baseline, so back-to-back use needs no re-read.
 
-Three refusals, three different remedies. Read which one you got:
+Four refusals, four different remedies. Read which one you got:
 
 | Refusal | Means | Do |
 |---|---|---|
 | `you have not read pane 'x'` | no observation of it at all | `tb read x` |
 | `pane 'x' has changed since you read it` | it moved under you; the delta is in the message | read the delta, then `tb read x` again |
 | `pane 'x' is still changing` | a command is running or the screen is drawing | `tb watch x --idle 500`, or `tb await <handle>` |
+| `pane 'x' is in tmux copy-mode` (or another mode) | keys would run as tmux mode bindings, not reach the program | ask the user to leave the mode (`q` in the pane), then `tb read x` |
 
 `tb signal` is the one exception to the third: C-c is admitted on a moving pane, because a pane that will not stop moving is the reason you are interrupting it. It still refuses the first two — you must know what you are interrupting.
 

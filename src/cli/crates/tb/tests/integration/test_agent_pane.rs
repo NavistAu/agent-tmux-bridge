@@ -14,6 +14,16 @@ fn enter_copy_mode(pane_var: &str) -> TestStep<'static> {
     TestStep::Shell(cmd)
 }
 
+/// Switches `$PANE`'s terminal to the alternate screen, which sets
+/// `#{alternate_on}` — what a full-screen program does on start — without
+/// putting the pane in a tmux mode, so writes are still admitted.
+fn enter_alt_screen(pane_var: &str) -> TestStep<'static> {
+    let cmd = Box::leak(
+        format!("tmux send-keys -t {pane_var} \"printf '\\\\033[?1049h'\" Enter").into_boxed_str(),
+    );
+    TestStep::Shell(cmd)
+}
+
 /// Writes a Claude session registry fixture (spec §2/§3) under
 /// `~/.claude/sessions/` claiming `$PANE1` as its pane, so `$PANE1`
 /// resolves to a peer named `peer-1` with status `idle`. `$HOME` inside the
@@ -283,22 +293,59 @@ fn non_claude_tui_pane_is_unaffected_by_the_guard() {
     // --force.
     let results = docker_test(&[
         TestStep::Tcb(&["mark", "tui-pane", "--pane", "$PANE1"]), // [0]
-        enter_copy_mode("$PANE1"),
-        TestStep::Sleep(200),
-        TestStep::Tcb(&["status", "tui-pane", "--format", "json"]), // [1]
-        TestStep::Tcb(&["send", "tui-pane", "echo hi", "--format", "json"]), // [2]
+        enter_alt_screen("$PANE1"),
+        TestStep::Sleep(300),
+        TestStep::Tcb(&["read", "tui-pane"]), // [1]
+        TestStep::Tcb(&["status", "tui-pane", "--format", "json"]), // [2]
+        TestStep::Tcb(&["send", "tui-pane", "echo hi", "--format", "json"]), // [3]
     ]);
 
     results[0].assert_success();
     results[1].assert_success();
-    let json = results[1].json();
-    assert_eq!(json["kind"], "tui");
-    assert!(json.get("peer").is_none(), "no registry entry: {json}");
-
     results[2].assert_success();
     let json = results[2].json();
+    assert_eq!(json["kind"], "tui");
+    assert!(json.get("peer").is_none(), "no registry entry: {json}");
+    assert!(
+        json.get("pane_mode").is_none(),
+        "alt screen is not a tmux mode: {json}"
+    );
+
+    results[3].assert_success();
+    let json = results[3].json();
     assert!(
         json.get("peer").is_none(),
         "unguarded non-agent pane should carry no peer: {json}"
     );
+}
+
+#[test]
+fn writes_refuse_on_pane_in_copy_mode() {
+    // In copy-mode, sent keys run as copy-mode bindings — `t`, `/` and others
+    // open blocking prompts that capture the user's client — so every write
+    // must refuse, however fresh the caller's view.
+    let results = docker_test(&[
+        TestStep::Tcb(&["mark", "cm-pane", "--pane", "$PANE1"]), // [0]
+        enter_copy_mode("$PANE1"),
+        TestStep::Sleep(200),
+        TestStep::Tcb(&["read", "cm-pane"]), // [1]
+        TestStep::Tcb(&["status", "cm-pane", "--format", "json"]), // [2]
+        TestStep::Tcb(&["send", "cm-pane", "cat /tmp/x"]), // [3]
+        TestStep::Tcb(&["run", "cm-pane", "echo hi"]), // [4]
+        TestStep::Tcb(&["start", "cm-pane", "echo hi"]), // [5]
+        TestStep::Tcb(&["submit", "cm-pane"]), // [6]
+    ]);
+
+    results[0].assert_success();
+    results[1].assert_success();
+    results[2].assert_success();
+    assert_eq!(results[2].json()["pane_mode"], "copy-mode");
+    for result in &results[3..] {
+        result.assert_failure();
+        assert!(
+            result.stderr.contains("is in tmux copy-mode"),
+            "expected a copy-mode refusal: {}",
+            result.stderr
+        );
+    }
 }

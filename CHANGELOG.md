@@ -14,6 +14,15 @@ allowed to reach or do.
 
 ### Changed
 
+- **Write enforcement**: `send`, `run`, `start` and `submit` now refuse on a
+  pane in a tmux mode (`copy-mode`, `view-mode`, ...). Keys sent to such a
+  pane run as that mode's key bindings, not as program input, and some of
+  those bindings (`t`, `f`, `/`) open blocking prompts that capture the
+  user's whole client. A `run-shell` binding that prints output (e.g. a
+  `tb mark` key binding) leaves the pane in view-mode, so this was reachable
+  without the user ever scrolling. `tb status` reports the mode as
+  `pane_mode` when one is active. `signal` is unchanged.
+
 - **Grants**: the confirmation code is no longer shown in a `display-popup`
   that blocked on the user viewing the window and timed out unseen. `tb grant`
   now sets the pane option `@tb_grant` on the requesting pane (e.g.

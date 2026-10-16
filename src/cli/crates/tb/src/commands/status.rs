@@ -38,6 +38,17 @@ pub fn run(target: &str, force: bool, is_self: bool, ctx: &OutputCtx) {
         None
     };
 
+    let pane_mode = tb_core::tmux::tmux_cmd(&[
+        "display-message",
+        "-t",
+        pane_id.as_str(),
+        "-p",
+        "#{pane_mode}",
+    ])
+    .ok()
+    .map(|m| m.trim().to_string())
+    .filter(|m| !m.is_empty());
+
     // status is not guarded (spec §4 — it's how a caller discovers the
     // peer in the first place), so it reports peer unconditionally rather
     // than going through session::guard_agent_pane.
@@ -63,6 +74,7 @@ pub fn run(target: &str, force: bool, is_self: bool, ctx: &OutputCtx) {
             peer,
             self_messaging: self_health.map(|h| h.as_str().to_string()),
             self_warning: self_health.and_then(|h| h.warning().map(str::to_string)),
+            pane_mode,
         },
         ctx,
     );

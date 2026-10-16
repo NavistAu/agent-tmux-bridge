@@ -112,6 +112,14 @@ pub enum TcbError {
     )]
     PaneUnsettled(String),
 
+    /// The pane is in a tmux mode (copy-mode, view-mode, ...). Keys sent to it
+    /// run as that mode's key bindings, not as input to the program, and some
+    /// of those bindings open blocking prompts that capture the user's client.
+    #[error(
+        "pane '{0}' is in tmux {1} — keys sent now would run as {1} bindings, not reach the program\n       ask the user to leave it (q in the pane), then `tb read {0}` and try again"
+    )]
+    PaneInMode(String, String),
+
     #[error("{0}")]
     GrantBadLimit(String),
 

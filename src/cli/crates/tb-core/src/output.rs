@@ -423,6 +423,11 @@ pub struct StatusResponse {
     /// one of the two unhealthy values — `MessagingHealth::warning()`.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub self_warning: Option<String>,
+    /// `#{pane_mode}` (`copy-mode`, `view-mode`, ...) when the pane is in a
+    /// tmux mode, `None` otherwise. Writes refuse while it is set — see
+    /// `TcbError::PaneInMode`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub pane_mode: Option<String>,
 }
 
 /// Level 0: `kind`, `host`, `cwd`, `ssh_target`, `vault_running` (spec §2).
@@ -467,6 +472,9 @@ impl Render for StatusResponse {
             ("ssh_target", opt_cell(&self.ssh_target)),
             ("vault_running", Scalar::Bool(self.vault_running)),
         ];
+        if let Some(mode) = &self.pane_mode {
+            scalars.push(("pane_mode", Scalar::Str(mode.clone())));
+        }
         if let Some(messaging) = &self.self_messaging {
             scalars.push(("self_messaging", Scalar::Str(messaging.clone())));
         }
@@ -2520,7 +2528,19 @@ mod tests {
             peer: None,
             self_messaging: None,
             self_warning: None,
+            pane_mode: None,
         }
+    }
+
+    #[test]
+    fn status_reports_pane_mode_only_when_set() {
+        let mut resp = sample_status(None, &[], true);
+        let json = crate::render::json_out::json_out(&resp, 0);
+        assert!(!json.contains("pane_mode"), "{json}");
+        resp.pane_mode = Some("view-mode".to_string());
+        let json = crate::render::json_out::json_out(&resp, 0);
+        let value: serde_json::Value = serde_json::from_str(&json).unwrap();
+        assert_eq!(value["pane_mode"], "view-mode");
     }
 
     #[test]

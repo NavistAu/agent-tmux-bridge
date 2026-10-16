@@ -182,6 +182,16 @@ fn describe_move(seen: &str, now: &str) -> String {
 /// `display_name` is what the caller typed, so the message names the target
 /// the way they addressed it.
 pub fn guard(pane: &PaneId, display_name: &str) -> Result<()> {
+    // Checked before freshness: a pane in a mode is unwritable however
+    // recently the caller looked at it.
+    let mode = tmux::tmux_cmd(&["display-message", "-t", pane.as_str(), "-p", "#{pane_mode}"])?;
+    let mode = mode.trim();
+    if !mode.is_empty() {
+        return Err(TcbError::PaneInMode(
+            display_name.to_string(),
+            mode.to_string(),
+        ));
+    }
     match check(pane)? {
         Verdict::Fresh => Ok(()),
         Verdict::NeverLooked => Err(TcbError::NotLooked(display_name.to_string())),
