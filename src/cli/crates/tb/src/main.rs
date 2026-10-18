@@ -152,6 +152,14 @@ enum Commands {
         /// Return the whole screen and reset the named view
         #[arg(long)]
         full: bool,
+
+        /// Type a character at a time with human-like delays
+        #[arg(long)]
+        human: bool,
+
+        /// Typing speed with --human
+        #[arg(long, requires = "human", default_value = "fast", value_parser = ["fast", "normal", "slow"])]
+        speed: String,
     },
 
     /// Transmit Enter and report whether the pending text from the last
@@ -466,14 +474,19 @@ fn main() {
             no_enter,
             as_name,
             full,
+            human,
+            speed,
         } => {
             let ctx = output_ctx(cli.format, cli.plain, cli.v, cli.verbose, cli.report, false);
+            let human = human
+                .then(|| tb_core::typing::Speed::parse(&speed).expect("speed validated by clap"));
             commands::send::run(
                 &target,
                 &text,
                 no_enter,
                 as_name.as_deref(),
                 full,
+                human,
                 cli.force,
                 &ctx,
             )

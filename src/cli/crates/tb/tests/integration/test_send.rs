@@ -175,3 +175,51 @@ fn test_send_and_read_views_are_independent() {
         "vread's delta must see the content sent via vsend: {read_json}"
     );
 }
+
+#[test]
+fn test_send_human_types_slowly_and_still_submits() {
+    // 20 chars at `slow` (>= 110 ms each) cannot finish in under 2 s, and
+    // the text must still arrive intact and be submitted.
+    let results = docker_test(&[
+        TestStep::Tcb(&["mark", "test-human", "--pane", "$PANE1"]),
+        TestStep::Tcb(&[
+            "send",
+            "test-human",
+            "echo HUMAN_TYPED_OK",
+            "--human",
+            "--speed",
+            "slow",
+            "--format",
+            "json",
+        ]),
+        TestStep::Sleep(500),
+        TestStep::Tcb(&["read", "test-human", "--lines", "10", "--format", "json"]),
+    ]);
+
+    results[0].assert_success();
+    results[1].assert_success();
+    assert!(
+        results[1].elapsed_ms >= 2000,
+        "human typing at slow speed should take >= 2s, took {}ms",
+        results[1].elapsed_ms
+    );
+    assert_eq!(results[1].json()["status"], "sent");
+
+    results[2].assert_success();
+    let content = results[2].json()["output"].as_str().unwrap().to_string();
+    assert!(
+        content.contains("HUMAN_TYPED_OK"),
+        "human-typed text should appear in pane output, got: {content}"
+    );
+}
+
+#[test]
+fn test_send_speed_requires_human() {
+    let results = docker_test(&[
+        TestStep::Tcb(&["mark", "test-speed", "--pane", "$PANE1"]),
+        TestStep::Tcb(&["send", "test-speed", "echo hi", "--speed", "slow"]),
+    ]);
+
+    results[0].assert_success();
+    results[1].assert_failure();
+}

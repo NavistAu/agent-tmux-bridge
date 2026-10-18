@@ -5,6 +5,7 @@ use tb_core::pane;
 use tb_core::session::{self, GuardOutcome};
 use tb_core::submit::{settle, submit_pane};
 use tb_core::tmux;
+use tb_core::typing::{self, Jitter, Speed};
 use tb_core::view;
 
 /// Lines of visible-screen scrollback captured for the pre-send snapshot.
@@ -25,6 +26,7 @@ pub fn run(
     no_enter: bool,
     as_name: Option<&str>,
     full: bool,
+    human: Option<Speed>,
     force: bool,
     ctx: &OutputCtx,
 ) {
@@ -103,7 +105,12 @@ pub fn run(
         delta::compute(&baseline, &before).into_parts()
     };
 
-    if let Err(e) = tmux::send_keys(&pane_id, text, true) {
+    let mut jitter = Jitter::new();
+    let typed = match human {
+        Some(speed) => typing::type_text(&pane_id, text, speed, &mut jitter),
+        None => tmux::send_keys(&pane_id, text, true),
+    };
+    if let Err(e) = typed {
         tb_core::output::print_error(&e.to_string());
     }
 
@@ -149,6 +156,9 @@ pub fn run(
     let submit_status = if no_enter {
         None
     } else {
+        if human.is_some() {
+            std::thread::sleep(typing::enter_pause(jitter.roll()));
+        }
         match submit_pane(
             &pane_id,
             &view_name,

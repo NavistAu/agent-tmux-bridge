@@ -12,6 +12,19 @@ allowed to reach or do.
 
 ## [Unreleased]
 
+## [2.1.0] - 2026-10-18
+
+### Added
+
+- `tb send <name> "<text>" --human [--speed fast|normal|slow]`: type the text
+  a character at a time with randomised human-like delays, then submit and
+  verify as usual. Ported from the old `tmux-exec` shell tool's human mode,
+  using its tuned timings: per character `base + rand(0..jitter)` ms of
+  30+40 (`fast`, the default), 55+50 (`normal`) or 110+100 (`slow`), an extra
+  half-base after a space, and a 150-350 ms pause before Enter. `--speed`
+  requires `--human`. Without `--human`, `send` is unchanged; look-before-
+  you-touch, scope, the agent-pane guard and redaction all still apply.
+
 ### Changed
 
 - **Write enforcement**: `send`, `run`, `start` and `submit` now refuse on a

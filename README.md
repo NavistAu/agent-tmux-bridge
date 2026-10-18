@@ -109,7 +109,7 @@ The full command surface, its refusal rules, and the workflows built on it (agen
 | `tb mark <name> --pane <id>` | Register a pane under a name; returns its current screen. |
 | `tb status <name>` | Pane state: `kind`, `host`, `cwd`, `ssh_target`, `vault_running`, and (for an agent pane) the peer to message. |
 | `tb run <name> "<cmd>"` | Execute a shell command; blocks; returns `exit_code` + output diff. |
-| `tb send <name> "<text>"` | Send text to a REPL/TUI/prompt, then verify it submitted. |
+| `tb send <name> "<text>"` | Send text to a REPL/TUI/prompt, then verify it submitted. `--human [--speed fast\|normal\|slow]` types a character at a time with human-like delays. |
 | `tb watch <name> --until <regex>` / `--idle <ms>` | Block until the pane's screen reaches a state, instead of polling. |
 | `tb vault store/capture/send/list/purge` | Secret handling via the `tb-vault` daemon. |
 | `tb grant --status` | Show what scope/raw-tmux access is currently granted. |
