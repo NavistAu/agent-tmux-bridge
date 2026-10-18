@@ -126,18 +126,25 @@ fn test_run_against_animated_tui_completes() {
             "5",
             "--format",
             "json",
+            "-vvv",
         ]),
     ]);
 
     results[0].assert_success();
     results[1].assert_success();
+    // Judge the response's own `elapsed` (capture + stabilize), not the wall
+    // time of the whole `tb` process: that also pays for redaction, whose
+    // gitleaks regex set takes ~3s to compile in a debug build.
+    let json = results[1].json();
+    let elapsed_s: f64 = json["elapsed"]
+        .as_str()
+        .and_then(|e| e.trim_end_matches('s').parse().ok())
+        .expect("-vvv should report elapsed");
     assert!(
-        results[1].elapsed_ms < 4000,
-        "should stabilize well before the 5s timeout, took {}ms",
-        results[1].elapsed_ms
+        elapsed_s < 4.0,
+        "should stabilize well before the 5s timeout, took {elapsed_s}s"
     );
 
-    let json = results[1].json();
     let diff = json["diff"].as_str().expect("should have diff field");
     assert!(
         diff.contains("spin:"),
