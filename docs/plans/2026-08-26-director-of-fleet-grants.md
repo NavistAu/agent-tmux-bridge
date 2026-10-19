@@ -115,7 +115,6 @@ A server option per tmux session, issued only by the challenge round-trip of
 ```
 @tb_grant_director_<sid> = {      # <sid>: the numeric part of the session id $N
   "director":  "%N",             # the anchor pane id authorized as director
-  "watermark": "%M",             # highest pane id in the server at issue (§3)
   "issued":    <epoch>
 }
 ```
@@ -158,96 +157,38 @@ There is no separate access credential. On every command `tb` checks, in order:
 2. the caller's anchor (by process ancestry) is the `director` of some session's
    `@tb_grant_director_<sid>`;
 3. that director pane is alive, and the session `$<sid>` still exists;
-4. the target's pane id is in that session's attested registry (§3).
+4. the target is in session `$<sid>` and carries a `td` label (`@tb_ns`, §3).
 
-If all hold, the target is in scope. The registry — not the pane's `@tb_name`
-label — is authoritative, because the label is forgeable (§3) and because `tb`
-reads pane-level options at its `list_panes` chokepoint but does **not** read
-the session/window `@td`/`@td_w` options there (`pane.rs`). The `@tb_name` path
-is carried for display, not as the gate.
-
-Reads-that-drive, target resolution, and writes are all gated by this membership
-test at the same `list_panes` chokepoint window-scope already funnels through.
+If all hold, the target is in scope. `tb`'s `list_panes` already reads
+`@tb_name` and `@tb_ns` for every pane (`pane.rs`), so membership is a check at
+the chokepoint window-scope already funnels through. Reads-that-drive, target
+resolution, and writes are all gated by it.
 The **denylist (§6) is checked first and overrides membership**; a denied pane is
 unreachable even in-fleet, though it may still appear as a display-only flagged
 row in `tb list` (§6).
 
 ---
 
-## 3. Adoption: creation confers reach, a label does not
+## 3. Membership: a `td` label proves creation
 
-**The trap (observed):** `@td`/`@tb_name` are ordinary tmux options. Anyone with
-raw tmux can set them — yesterday a session was adopted with a single
-`tmux set-option @td main`. If `tb` trusted the bare label, **self-adoption would
-confer reach**: set the label, be in the fleet. That must never happen.
+`td` sets `@tb_name` and `@tb_ns` only on a pane it has just created: the first
+pane of a new session, the first pane of a new window, and a split
+(`td/src/commands/add.rs`, via `tmux_topo.rs` `set_pane_label`). No `td` command
+labels an existing pane, and no `tb` command writes `@tb_ns`. The only other way
+to set that label is raw tmux, which the `block-raw-tmux` hook denies to agents,
+the same lock §5 rests on. So under the existing threat model a `td` label on a
+pane is trustworthy evidence that `td` created it. Self-adoption by writing the
+option directly is exactly a raw-tmux call the hook blocks. A human labelling a
+pane by hand is the human's choice, not an attack.
 
-**The distinction we need:** an object `td` *created* (legitimate — creating is
-being pointed at) vs. an object *adopted* by writing a label onto it after the
-fact (must require the ceremony).
+The gate is `@tb_ns`, not `@tb_name`: `tb mark` sets `@tb_name` on an existing
+in-scope pane, so `@tb_name` alone does not prove creation. The session match
+uses the pane's actual session, not the `@tb_ns` string, because `@tb_ns` holds
+`td`'s path segment and the live session name can differ (`proj-2`).
 
-**Mechanism — a grant-owned membership registry.** Membership is authoritative
-in a registry keyed by **pane id** (the `%N` form `tb` already reads at its
-`list_panes` chokepoint — `@tb_name`/`@tb_ns` per `pane.rs`, *not* the session/
-window `@td`/`@td_w` options, which live off the pane and which `tb` does not
-read there):
-
-```
-@tb_fleet_<sid> = { "%1", "%3", "%7", ... }   # attested member pane ids (%N)
-```
-
-- When `td` **creates** a pane *in a session with a live director grant*, the
-  new pane's id is added to `@tb_fleet_<sid>`. Created ⇒ attested ⇒ in reach
-  (subject to the per-command checks of §2 and the deny of §6).
-- A raw `tmux set-option @td …` sets the *label* but **not** the registry entry.
-  Adopted-by-label ⇒ not attested ⇒ **not eligible, never reachable**. `td list` may show it as
-  `foreign`/`unattested`, but the director cannot drive it.
-- To bring a **pre-existing** object into the fleet, the human re-runs the
-  ceremony (proposed `tb grant adopt <path>` — new vocabulary, see the note on
-  vocabulary), which is what authorizes adding that id to the registry.
-  Adoption is a human act, by construction.
-
-**Who writes the registry — keep `tb` the sole grant-state writer (HIGH from
-review).** Grant state is higher-privilege than the plain `@td`/`@tb_name`
-*labels* `td` already sets (`tmux_topo.rs`). Making `td` write grant state
-directly would add a second trusted writer — a new trust root, which §5 forbids.
-So the registry write goes **through `tb`**: `td`, at creation, calls `tb` to
-attest the new pane (§9), and `tb` writes `@tb_fleet_<sid>` **only if** a live
-director grant for that session already exists. `tb` stays the one binary that
-writes grant options. Forging the registry still needs raw tmux, hook-denied
-from the agent's Bash exactly as `@tb_grant_scope` is (§5).
-
-**The self-attestation hole, and the watermark that closes it.** `tb` cannot
-tell whether an attest call came from `td` or from the agent typing the same
-`tb` command: both run under the director's process tree, so both pass the
-ancestry check. Left alone, the agent could attest any pane in the session —
-including the human's pre-existing shells — and skip the adoption ceremony.
-
-The fix uses a property tmux already guarantees: pane ids (`%N`) increase
-monotonically and are never reused within a server's lifetime. At grant issue,
-`tb` records the highest pane id in the server as `watermark`. It then attests
-a pane only if all of these hold:
-
-- the caller's anchor is the session's `director` (§2);
-- the pane is in session `$<sid>`;
-- the pane id is **above** the watermark — it was created after the human
-  authorized the director.
-
-Any pane at or below the watermark existed when the human ran the ceremony and
-needs the adoption ceremony to join. What remains is a pane created after
-issue, in the director's session, by something other than `td` — say the human
-splits a window and the agent attests the new pane. That is the residual: the
-watermark bounds attestation to panes born inside an authorized fleet's
-lifetime, not to panes `td` itself made. The denylist (§6) is the human's tool
-for a pane they want kept out.
-
-A tmux server restart resets `%N` numbering, but it also wipes every server
-option, so the grant and registry die with it and nothing aliases.
-
-**Keeping the registry clean.** `td rm` removes the entries for the panes it
-destroys (§9). `tb` also drops any registry id that no longer names a live pane
-whenever it reads the registry, so a pane killed outside `td` does not linger.
-Pane ids are never reused, so a stale entry cannot grant reach to a new pane,
-but pruning keeps the option small and `tb list` honest.
+A director therefore reaches every pane in its own tmux session that carries a
+`td` label, minus denylisted panes (§6), and freshness (§7) still applies to
+every write. No `td` changes are needed.
 
 ---
 
@@ -260,13 +201,13 @@ renewal, and no renewal-time client check.
 
 The renewal existed to give the grant periodic re-evaluation checkpoints. The
 per-command check of §2 does that on every command instead: caller is the
-director by ancestry, the director pane is alive, the target is attested for
-that session, the target is not denied. A checkpoint on every command is
+director by ancestry, the director pane is alive, the target is a `td`-labelled
+pane in that session, the target is not denied. A checkpoint on every command is
 stronger than one every ten minutes, and there is nothing to expire.
 
 Fleet reach is also not a `@tb_grant_scope` level. That grant is a single
 global `level` from the closed set `window|session|server` (`scope.rs`
-`ScopeLevel`, `grant.rs`), with no place for a session-keyed registry. Fleet
+`ScopeLevel`, `grant.rs`), with no place for a session-keyed grant. Fleet
 reach is an additional admit path alongside the scope grant, not a new level.
 
 **Lifetime / fail-closed.** There is no time cap. The director grant ends at the
@@ -277,7 +218,7 @@ earliest of:
   pane exiting);
 - the user revoking it (proposed `tb grant revoke director`).
 
-`tb` clears the grant and its registry when it finds either of the first two;
+`tb` clears the grant when it finds either of the first two;
 until then a dead director or missing session simply fails the check. Reach
 falls back to the window default immediately, not after a TTL.
 
@@ -285,17 +226,15 @@ falls back to the window default immediately, not after a TTL.
 
 ## 5. Forge-resistance: one lock, unchanged
 
-Everything above is a **tmux server option** — `@tb_grant_director_<sid>`,
-`@tb_fleet_<sid>`, the denylist (§6). Nothing is a file. The
+Everything above is a **tmux option** — `@tb_grant_director_<sid>`, the
+denylist (§6), and the `td` labels membership rests on (§3). Nothing is a file. The
 `scope-and-grants.md` reasoning holds verbatim: "a file is forged with one
 `echo`; a tmux server option is forged with raw tmux — which is the thing the
 grant unlocks," so the `block-raw-tmux` hook is the single lock over all of it.
 The circular dependency (the grant's lock is the hook) is unchanged: it holds
 exactly as long as the hook holds, and the same-uid limits stated there apply
-here too. **No new lock, no new trust root**: `tb` remains the *only* writer of
-grant state — the membership registry included — with `td` merely requesting
-attestation (§3), so the set of binaries trusted to write grant options does not
-grow. That is the point of storing fleet state the same way.
+here too. **No new lock, no new trust root**: `tb` remains the only writer of
+grant state, and `td` keeps writing only the labels it already writes.
 
 ---
 
@@ -431,71 +370,36 @@ The user resolved the review fork as follows.
    freshness.
 2. **One director per tmux session.** The fleet is the tmux session, which is
    how `td` already names a fleet. The `fleet_root` label prefix is dropped;
-   the grant and the registry are keyed by session id
-   (`@tb_grant_director_<sid>`, `@tb_fleet_<sid>`). This also settles the
-   registry shape and the multi-fleet question: one grant and one registry per
-   session, one director anchor each.
+   the grant is keyed by session id (`@tb_grant_director_<sid>`), one director
+   anchor per session.
 3. **No lifetime cap.** The grant ends when the director pane dies, the tmux
    session is removed, or the user revokes it (§4).
-4. **Reach covers only panes `td` created.** "Creation confers reach, a label
-   does not" (§3) stands. The self-attestation hole is closed by the pane-id
-   watermark: `tb` attests only ids above the highest pane id recorded at grant
-   issue. Pre-existing panes still need the adoption ceremony.
+4. **`td` labels are trusted; registry dropped.** Only `td` sets `@tb_ns`, only
+   on panes it just created, and raw tmux is hook-denied, so the label proves
+   creation (§3). There is no membership registry, no attest call, no pane-id
+   watermark, no adoption ceremony, and no `td` change.
 5. **No access/refresh split.** No short-lived fleet-access grant, no
    auto-renewal, no `@tb_grant_fleet_access`, no renewal client check. `tb`
    checks on every command: the caller is the session's director by ancestry;
-   the director pane is alive; the target is in that session's attested
-   registry; the target is not denied (§2, §4).
+   the director pane is alive; the target is a `td`-labelled pane in that
+   session; the target is not denied (§2, §4).
 6. **Defaults accepted.** Denied panes stay visible in `tb list`, flagged as
    untouchable (§6). Freshness strengthening (§7) and planner-role auto-deny
    (§0.5) are deferred to follow-up work.
 
----
-
-## 9. Required `td` changes
-
-`td` (the `tmux-director` repo) creates every pane through `set_pane_label`
-(`td/src/commands/add.rs`: the session's first pane, a new window's first pane,
-and a split pane). Those labels are set with `.ok()`, so a failure is silent.
-Attestation must not follow that pattern.
-
-- **Attest after every create.** After each `set_pane_label`, `td` calls `tb` to
-  attest the new pane id for its session (proposed `tb grant attest <pane>`).
-  `td` is run by the director, so the call carries the director's ancestry and
-  passes the §2 check, and the pane is new, so it is above the watermark (§3).
-- **Fail loudly.** If `tb` refuses attestation, `td add` exits non-zero and
-  names the pane and `tb`'s reason, rather than reporting `added` for a pane the
-  director cannot reach. The one non-error outcome is a session with no director
-  grant at all: `td` is also used without a director, so there `tb` reports
-  "no director for this session" and `td` reports the pane as unattested in its
-  JSON.
-- **`td add session` makes a session with no director.** A new tmux session is a
-  new fleet with no grant, and its first pane is created before any grant for it
-  can exist, so it falls at or below any later watermark. Directing a session
-  `td` creates therefore needs a director ceremony for that session and adoption
-  of its first pane. The plan must decide whether that is acceptable or whether
-  `td add session` needs its own path.
-- **`td rm` removes registry entries.** When `td rm` destroys panes, it calls
-  `tb` to drop their ids from the session's registry (`tb` stays the only
-  writer). `td rm session` removes the session, which ends the grant (§4).
-- **`tb` prunes dead ids.** Independently of `td`, `tb` drops registry ids that
-  no longer name a live pane whenever it reads the registry (§3).
-
 ## A note on vocabulary
 
-The command names here — `tb grant director`, `tb grant adopt`, `tb grant
-attest`, `tb grant revoke director`, `tb deny add`, and deny removal by
-ceremony — are **proposed**, not existing `tb` subcommands. Only the tmux option
-names (`@td`, `@td_w`, `@tb_name`, `@tb_ns`, `@tb_grant`) and the existing grant
-mechanics are current; `@tb_grant_director_<sid>`, `@tb_fleet_<sid>`, and
+The command names here — `tb grant director`, `tb grant revoke director`,
+`tb deny add`, and deny removal by ceremony — are **proposed**, not existing
+`tb` subcommands. Only the tmux option names (`@tb_name`, `@tb_ns`, `@tb_grant`)
+and the existing grant mechanics are current; `@tb_grant_director_<sid>` and
 `@tb_deny` are new state this spec introduces. Naming is settled at build time,
 not here.
 
 ## Verdict
 
 The grant design is sound and this extends rather than dilutes it: fleet reach
-attaches to `td`-*created* membership (attested in a hook-locked registry, not a
-forgeable label, and bounded by a pane-id watermark), authorized once per tmux
-session as a director grant that is re-checked on every command against a caller
-identity proven by process ancestry, with a set-only user denylist that beats
-every grant. Scope widens; freshness does not. Decided; ready to plan.
+covers the `td`-labelled panes of one tmux session, authorized once as a
+director grant that is re-checked on every command against a caller identity
+proven by process ancestry, with a set-only user denylist that beats every
+grant. Scope widens; freshness does not. Decided; ready to plan.
