@@ -38,8 +38,9 @@ agent chooses.
 - **`window`** (default) — panes sharing the anchor's `#{window_id}`.
 - **`session`** — panes sharing the anchor's `#{session_id}`.
 - **`server`** — every pane. The pre-change behaviour.
-- **No `$TMUX_PANE`** — no panes reachable at all. Claude running outside tmux
-  has no anchor, so it fails closed rather than open.
+- **No `$TMUX_PANE`** — no panes reachable at `window` or `session` level.
+  Claude running outside tmux has no anchor, so it fails closed rather than
+  open. A `server` grant needs no anchor and still reaches every pane.
 
 Scope gates **reads as well as writes**. `tb list` shows only in-scope panes;
 `read`/`status`/`find` refuse outside it. An agent that cannot enumerate a pane
@@ -117,7 +118,7 @@ pane 'deploy' is outside your window scope
 - Return **`ask`**, not `deny`, for a standalone `tmux` word it cannot classify
   (e.g. `git commit -m "fix tmux hook"`). The human decides the ambiguous
   middle instead of the agent being blanket-blocked in this very repo.
-- Consult `tb grant --consume raw-tmux`, which returns 0 and decrements when a
+- Consult `tb grant --consume-raw-tmux`, which returns 0 and decrements when a
   raw-tmux grant is live.
 - **Carry no bypass instruction.** It names `tb`, and it names the grant the
   user — not the agent — would issue.
