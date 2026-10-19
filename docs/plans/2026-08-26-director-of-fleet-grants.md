@@ -321,8 +321,10 @@ remove or override one.
   `-u` touching `@tb_deny`.** The hook also refuses, even under a live raw-tmux
   grant, any raw tmux command that names `@tb_deny`, `@tb_grant` or
   `@tb_grant_pending` (reads included, since the pending code authorizes
-  removal), and `source-file`, `run-shell` and `if-shell`, which could mutate
-  them indirectly. Removal stays the deny-specific ceremony, never a general
+  removal), any unnamed option dump (`show-options`/`show-option` without a
+  specific non-`@tb_` option name, `show-environment`), `display-message`
+  formats containing `@`, and `source-file`, `run-shell` and `if-shell`, which
+  could read or mutate them indirectly. Removal stays the deny-specific ceremony, never a general
   raw-tmux grant. Same-uid limits as §5.
 
 **Visible-but-untouchable (decided):** `tb list` still shows the pane as a
