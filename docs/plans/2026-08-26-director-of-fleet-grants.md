@@ -115,6 +115,7 @@ A server option per tmux session, issued only by the challenge round-trip of
 ```
 @tb_grant_director_<sid> = {      # <sid>: the numeric part of the session id $N
   "director":  "%N",             # the anchor pane id authorized as director
+  "pid":       <pane_pid>,       # that pane's #{pane_pid} at the ceremony
   "issued":    <epoch>
 }
 ```
@@ -171,8 +172,9 @@ There is no separate access credential. On every command `tb` checks, in order:
 1. the target is not denylisted (§6) — deny beats everything;
 2. the caller's anchor (by process ancestry) is the `director` of some session's
    `@tb_grant_director_<sid>`;
-3. that director pane is alive (listed by tmux with `#{pane_dead}` 0; a process
-   respawned in the same `%N` stays the director, because it is the same pane),
+3. that director pane is alive: listed by tmux, `#{pane_dead}` 0, and its
+   `#{pane_pid}` still equals the recorded `pid` (a respawned pane gets a new
+   pid, so death ends the grant even if no command observed it in between),
    and the session `$<sid>` still exists;
 4. the target is in session `$<sid>` and carries a `td` label (`@tb_ns`, §3).
 
