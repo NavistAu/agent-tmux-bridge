@@ -131,7 +131,8 @@ per session; issuing a new one for the same session replaces the old.
 **The anchor is proven by process ancestry, not an env var.** Today the anchor
 is `$TMUX_PANE` (`scope.rs` `anchor_from`), and the challenge code is shown on
 that same env-derived pane (`grant.rs` `issue_challenge` calls
-`scope::anchor()`). `$TMUX_PANE` is caller-supplied (`TMUX_PANE=%3 tb …`), and
+`scope::anchor()`), and `session::resolve_peer` skips the peer guard when the
+target equals `$TMUX_PANE`. `$TMUX_PANE` is caller-supplied (`TMUX_PANE=%3 tb …`), and
 it keys *two* things at once: scope's anchor **and** the freshness view's owner
 (`view.rs`'s `anchor` field, `freshness::mine_for`). Spoofing the director's
 anchor would inherit both the fleet reach **and** the director's
@@ -143,11 +144,25 @@ then its parent, …) until it reaches a process that tmux reports as some pane'
 `#{pane_pid}`. That pane is the caller's anchor. An agent cannot place its `tb`
 process under another pane's process tree by setting a variable. A `tb` with no
 pane in its ancestry (run detached, re-parented to init, or outside tmux) has no
-anchor and fails closed, exactly as a missing `$TMUX_PANE` does today.
+anchor and fails closed for window/session scope and for fleet reach. A server-level scope
+grant still works with no anchor, as `scope::resolve_with_level` does today.
 
 Because scope, the freshness-view owner and the challenge pane all key on the
 anchor, this change hardens ordinary window scope and freshness too, not only
-the director grant.
+the director grant. Every `$TMUX_PANE` reader that gates behaviour moves to the
+ancestry anchor, including `session::resolve_peer` (otherwise
+`TMUX_PANE=<worker> tb send` would suppress the agent-pane guard).
+
+**Views are caller-owned.** `tb read --as <view>` loads only a view whose
+recorded owner anchor equals the caller's; a view owned by another anchor is
+treated as absent (full screen returned, caller's own view created). Otherwise
+a predictable view name would let one caller launder another's observation.
+
+**The ceremony payload is frozen at issue time.** The pending challenge records
+its kind (`director` with the session id and director anchor, or `deny-remove`
+with the pane id), and `--confirm` must come from the same ancestry anchor and
+applies exactly that payload. The fleet session for a director ceremony is the
+session containing the requester's anchor; there is no session argument.
 
 ### How `tb` decides "target is in my fleet"
 
@@ -156,13 +171,22 @@ There is no separate access credential. On every command `tb` checks, in order:
 1. the target is not denylisted (§6) — deny beats everything;
 2. the caller's anchor (by process ancestry) is the `director` of some session's
    `@tb_grant_director_<sid>`;
-3. that director pane is alive, and the session `$<sid>` still exists;
+3. that director pane is alive (listed by tmux with `#{pane_dead}` 0; a process
+   respawned in the same `%N` stays the director, because it is the same pane),
+   and the session `$<sid>` still exists;
 4. the target is in session `$<sid>` and carries a `td` label (`@tb_ns`, §3).
 
-If all hold, the target is in scope. `tb`'s `list_panes` already reads
-`@tb_name` and `@tb_ns` for every pane (`pane.rs`), so membership is a check at
-the chokepoint window-scope already funnels through. Reads-that-drive, target
-resolution, and writes are all gated by it.
+If all hold, the target is in scope. Today `list_panes_scoped` (`pane.rs`)
+drops out-of-scope panes before it reads `@tb_name`/`@tb_ns`, so membership
+cannot ride on that enriched inventory: scope becomes the union of the existing
+scope and the fleet admit, and the `@tb_ns` read for fleet candidates (panes of
+session `$<sid>`) happens before the filter. Reads-that-drive, target
+resolution, and writes are all gated by it. The same chokepoint also gates
+`poll`, `await` and `cancel`, which today load a handle directly
+(`Handle::load` checks only the server pid): they re-check scope and deny on
+the handle's pane at every call, so a handle outliving its authorization stops
+working. Fleet reach does not extend to `probe` and `vault`: they keep today's
+reach and are not admitted by the director grant.
 The **denylist (§6) is checked first and overrides membership**; a denied pane is
 unreachable even in-fleet, though it may still appear as a display-only flagged
 row in `tb list` (§6).
@@ -173,7 +197,7 @@ row in `tb list` (§6).
 
 `td` sets `@tb_name` and `@tb_ns` only on a pane it has just created: the first
 pane of a new session, the first pane of a new window, and a split
-(`td/src/commands/add.rs`, via `tmux_topo.rs` `set_pane_label`). No `td` command
+(`tmux-director/src/cli/crates/td/src/commands/add.rs`, via `tmux_topo.rs` `set_pane_label`). No `td` command
 labels an existing pane, and no `tb` command writes `@tb_ns`. The only other way
 to set that label is raw tmux, which the `block-raw-tmux` hook denies to agents,
 the same lock §5 rests on. So under the existing threat model a `td` label on a
@@ -183,8 +207,11 @@ pane by hand is the human's choice, not an attack.
 
 The gate is `@tb_ns`, not `@tb_name`: `tb mark` sets `@tb_name` on an existing
 in-scope pane, so `@tb_name` alone does not prove creation. The session match
-uses the pane's actual session, not the `@tb_ns` string, because `@tb_ns` holds
-`td`'s path segment and the live session name can differ (`proj-2`).
+uses the pane's actual session id, not the `@tb_ns` string, because `@tb_ns`
+holds `td`'s path segment and the live session name can differ (`proj-2`). A
+pane linked into several sessions appears once per session in `list-panes -a`;
+membership uses every (pane, session) row, not the first one parsed, and is
+in-fleet if the director's session lists it. Deny applies regardless.
 
 A director therefore reaches every pane in its own tmux session that carries a
 `td` label, minus denylisted panes (§6), and freshness (§7) still applies to
@@ -219,8 +246,16 @@ earliest of:
 - the user revoking it (proposed `tb grant revoke director`).
 
 `tb` clears the grant when it finds either of the first two;
-until then a dead director or missing session simply fails the check. Reach
-falls back to the window default immediately, not after a TTL.
+until then a dead director or missing session simply fails the check. Fleet
+reach ends immediately, not after a TTL; the caller keeps whatever it
+otherwise has (window default, or an independent live scope grant).
+
+`tb grant --status` lists director grants, and `--revoke-all` clears them along
+with scope, raw-tmux and pending state. It does not clear denies.
+
+Ordinary `tb list` still hides `@tb_ns`-labelled panes by default
+(`pane::filter_by_ns`); fleet panes appear under `--ns`/`--all-ns` exactly as
+`td` panes do today. No change.
 
 ---
 
@@ -252,8 +287,13 @@ visibility note below — so "checked at enumeration" means enumeration *for
 targeting*, not a `tb list` row.)
 
 ```
-@tb_deny = { "%7", "%9", ... }    # server option (pane ids, %N), same lock as §5
+@tb_deny = 1                      # pane option on the denied pane, same lock as §5
 ```
+
+A pane option, not a server set: each add is an atomic single-key write (no
+read-modify-write race between two agents), it dies with the pane (no stale
+ids), and there is nothing to parse. Denied means the option is present; any
+error reading it refuses the reach (fail closed).
 
 **Hard asymmetry (required):** an agent may **add** a deny but may **never**
 remove or override one.
@@ -270,18 +310,23 @@ remove or override one.
   `@tb_grant` pane option, valid 600s; issuing requires only that some tmux
   client is attached), the human reads it out, and the agent may type the
   `--confirm`, exactly as `scope-and-grants.md`'s challenge already works (it is
-  the *code*, not the keystroke, that is human) — or done from the human's own
-  shell. `tb` refuses a bare agent-context remove.
+  the *code*, not the keystroke, that is human). `tb` offers no other removal
+  path and refuses a bare remove; a human running tmux directly is outside `tb`
+  and the hook, as in `scope-and-grants.md`.
 - **Raw-tmux carve-out (review HIGH):** a live raw-tmux grant must **not** unlock
   deny removal. The `block-raw-tmux` hook today allows any raw tmux while a
   raw-tmux grant is live (`tb grant --consume-raw-tmux`, `block-raw-tmux.sh`),
   which would let an agent `set-option -u @tb_deny` around this gate. The hook
   must special-case `@tb_deny`: **no raw-tmux grant ever covers a `set-option`/
-  `-u` touching `@tb_deny`.** Removal stays the deny-specific ceremony or the
-  human's own shell — never a general raw-tmux grant.
+  `-u` touching `@tb_deny`.** The hook also refuses, even under a live raw-tmux
+  grant, any raw tmux command that names `@tb_deny`, `@tb_grant` or
+  `@tb_grant_pending` (reads included, since the pending code authorizes
+  removal), and `source-file`, `run-shell` and `if-shell`, which could mutate
+  them indirectly. Removal stays the deny-specific ceremony, never a general
+  raw-tmux grant. Same-uid limits as §5.
 
-**Visible-but-untouchable (decided):** `td list`/`tb list` still show the pane as a
-**display-only row flagged `denied`** (a name/kind/deny-flag line, never its
+**Visible-but-untouchable (decided):** `tb list` still shows the pane as a
+**display-only row flagged `denied`** in `tb list` (`td list` is unchanged; a name/kind/deny-flag line, never its
 screen contents), so the orchestrator can reason about topology and route around
 it knowingly, while every `tb` read-that-drives / drive / target-resolution
 refuses it with a clear "denied by the user" reason. This is the resolution of
@@ -338,19 +383,31 @@ writes to clear one. Size the guard to that, not to driving:
   defeat the motivating case. Scope gates *whether* it may read; freshness does
   not gate reads.
 - **The rare unsticking write** (answer a dialog, send a key) is where the guard
-  earns its keep. It still passes the existing compare-and-swap: the director
-  read the stuck screen, then writes against exactly that screen.
+  earns its keep. It still passes the existing check: the director has an
+  owned view of the pane, and the pane has not moved since it (whitespace-only
+  changes are tolerated; the check and the write are separate steps, so a human
+  keystroke between them is the race the deferred back-off addresses).
 - **A pane in a tmux mode is already refused.** `freshness::guard` checks
   `#{pane_mode}` before freshness (copy-mode, a menu, a chooser), so that signal
   is not part of the follow-up.
 - **Human-actively-typing back-off is one factor, not the centerpiece
   (deferred).** As an *additional* refuse-condition on writes: if the target is
   the attached client's active pane or shows recent input activity
-  (`#{pane_active}`, last-activity timestamp), refuse the write with "a human is
+  (the pane is `#{pane_active}` in a `#{window_active}` window of an attached
+  session, or `#{client_activity}` is recent), refuse the write with "a human is
   on this pane right now" and make the director re-read. This matters most for
   planner panes (§0.5) and is additive to compare-and-swap, never a replacement.
   A keystroke-level signal needs a daemon and is out of scope; the tmux-native
   signals above are enough for a back-off heuristic.
+
+Known limits, inherited from today's code and not widened by this spec, but
+reachable fleet-wide: `start`, `signal` and `send` record a post-write screen as
+the caller's observation without returning it; `signal` admits an unsettled
+pane after any prior observation, for any key; `probe` and `vault` writes carry
+no freshness check (fleet reach excludes them, §2); `td rm`/`td cull` act on the
+server topology without consulting `tb` scope or deny, so a denied pane is
+protected from `tb` but not from `td`. Tightening these belongs with the §8
+follow-up.
 
 The net: fleet reach makes *reading* a worker possible (the point); the write
 path stays as strict as today. A human-present back-off tuned to the
