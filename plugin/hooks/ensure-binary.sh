@@ -35,6 +35,20 @@ link_on_path() {
 
 mkdir -p "$BIN_DIR"
 
+# Dogfooding: if DATA_DIR/dev-target names a cargo release dir (e.g. a
+# checkout's src/cli/target/release), use that build instead of a GitHub
+# release. The binaries are symlinked, so each `cargo build --release` is live
+# without a session restart. DATA_DIR is per install, so only the install you
+# put the file in is affected.
+DEV_TARGET=""
+[ -f "${DATA_DIR}/dev-target" ] && DEV_TARGET="$(cat "${DATA_DIR}/dev-target")"
+if [ -n "$DEV_TARGET" ] && [ -x "${DEV_TARGET}/tb" ] && [ -x "${DEV_TARGET}/tb-vault" ]; then
+  ln -sf "${DEV_TARGET}/tb"       "${BIN_DIR}/tb"
+  ln -sf "${DEV_TARGET}/tb-vault" "${BIN_DIR}/tb-vault"
+  link_on_path
+  exit 0
+fi
+
 PLUGIN_VERSION=$(python3 -c "import json; print(json.load(open('${PLUGIN_ROOT}/.claude-plugin/plugin.json'))['version'])" 2>/dev/null) \
   || { warn "could not read version from plugin.json"; exit 0; }
 MAJOR_MINOR="${PLUGIN_VERSION%.*}"

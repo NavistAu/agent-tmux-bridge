@@ -12,6 +12,15 @@ allowed to reach or do.
 
 ## [Unreleased]
 
+## [2.1.1] - 2026-10-20
+
+### Added
+
+- `ensure-binary.sh` uses a local cargo build when the install's data dir has
+  a `dev-target` file naming a release dir (e.g. a checkout's
+  `src/cli/target/release`), so the develop branch can be dogfooded without a
+  release.
+
 ## [2.1.0] - 2026-10-18
 
 ### Added
