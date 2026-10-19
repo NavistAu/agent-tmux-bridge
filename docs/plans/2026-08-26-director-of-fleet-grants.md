@@ -148,6 +148,16 @@ pane in its ancestry (run detached, re-parented to init, or outside tmux) has no
 anchor and fails closed for window/session scope and for fleet reach. A server-level scope
 grant still works with no anchor, as `scope::resolve_with_level` does today.
 
+**Key bindings.** A tmux binding that shells out to `tb` (the user's M-b runs
+`run-shell 'tb mark … --pane #{pane_id}'`) has no pane in its ancestry: its
+parent is the tmux server, so it would fail closed. Today such bindings get by
+setting `TMUX_PANE` by hand, which ancestry ignores. So when the ancestry walk
+reaches the tmux server's own pid (`#{pid}`) before any pane, the caller is the
+user acting through a binding, and `--pane` names the anchor. An agent cannot
+get the server to run `tb` for it: that takes raw tmux `run-shell`/`if-shell`,
+which the hook refuses even under a raw-tmux grant (§6). Bindings then no
+longer need to set `TMUX_PANE`.
+
 Because scope, the freshness-view owner and the challenge pane all key on the
 anchor, this change hardens ordinary window scope and freshness too, not only
 the director grant. Every `$TMUX_PANE` reader that gates behaviour moves to the
@@ -426,7 +436,8 @@ The user resolved the review fork as follows.
 1. **Identity is process ancestry.** `tb` identifies the caller by walking its
    own process ancestry to a process tmux reports as some pane's `#{pane_pid}`;
    that pane is the anchor (§2). Not `$TMUX_PANE`, not `CLAUDE_PID` — both are
-   spoofable env vars. Because scope, the freshness-view owner and the challenge
+   spoofable env vars. A `tb` whose ancestry reaches the tmux server first is the
+   user's key binding, anchored on its `--pane`. Because scope, the freshness-view owner and the challenge
    pane all key on the anchor, this also hardens ordinary window scope and
    freshness.
 2. **One director per tmux session.** The fleet is the tmux session, which is
