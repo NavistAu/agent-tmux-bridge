@@ -1,5 +1,5 @@
 ---
-name: tmux-claude-bridge
+name: tmux-bridge
 description: Use when the user has tmux sessions open and wants Claude to work in the same terminal space. Enables shared workspace for SSH, sudo, REPLs, builds, log tailing, or any interactive terminal.
 ---
 

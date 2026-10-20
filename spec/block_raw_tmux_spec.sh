@@ -61,6 +61,13 @@ Describe 'block-raw-tmux hook'
       The output should include 'cannot grant it to yourself'
     End
 
+    It 'names the skill by its current name, not the pre-rename one'
+      json='{"tool_input":{"command":"tmux list-panes"}}'
+      When call call_hook "$json"
+      The output should include 'per the tmux-bridge skill'
+      The output should not include 'claude-tmux-bridge'
+    End
+
     It 'denies tmux behind env'
       json='{"tool_input":{"command":"env tmux kill-pane"}}'
       When call call_hook "$json"

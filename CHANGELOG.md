@@ -36,6 +36,10 @@ allowed to reach or do.
   `sed` with the `e` command or `s///e` flag, `rg --pre`, `eval`, and tmux text
   piped into an interpreter, xargs or `sed e`. The scope/grant model is
   unchanged; only the hook's coverage grew.
+- Stale pre-rename names: the raw-tmux hook's refusal text, the README title,
+  intro and install line, and the skill's frontmatter `name` (was
+  `tmux-claude-bridge`, so the skill loaded as `tmux-bridge:tmux-claude-bridge`)
+  now say `tmux-bridge`.
 
 ## [2.1.1] - 2026-10-20
 

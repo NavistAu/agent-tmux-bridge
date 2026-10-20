@@ -50,7 +50,7 @@ print(json.dumps({"hookSpecificOutput":{
 
 DENY_REASON="Raw tmux is denied. tb bounds which panes you may reach; raw tmux does not, so this would step outside your scope entirely.
 
-Use the tb CLI (tb list / tb status / tb read / tb run / tb send) per the claude-tmux-bridge skill.
+Use the tb CLI (tb list / tb status / tb read / tb run / tb send) per the tmux-bridge skill.
 
 If you genuinely need raw tmux, you cannot grant it to yourself. Ask the user to approve it:
   they run nothing — you run \`tb grant raw-tmux --for 10m\`, which puts a confirmation code on THEIR screen,

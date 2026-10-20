@@ -1,4 +1,4 @@
-# claude-tmux-bridge
+# tmux-bridge
 
 [![CI](https://github.com/navistau/claude-tmux-bridge/actions/workflows/ci.yml/badge.svg)](https://github.com/navistau/claude-tmux-bridge/actions/workflows/ci.yml)
 [![License: AGPL-3.0](https://img.shields.io/badge/license-AGPL--3.0-blue.svg)](LICENSE)
@@ -7,7 +7,7 @@ A Claude Code plugin that lets an agent work in the user's own tmux panes — th
 
 ## What it is
 
-`claude-tmux-bridge` is a Claude Code plugin plus a Rust CLI, `tb`, that drives tmux panes the user has pointed it at: running shell commands, sending text to a REPL or TUI, reading the screen back, waiting on a command or a screen state, and handling secret prompts through a companion daemon, `tb-vault`, so a password never has to pass through the agent's own transcript.
+`tmux-bridge` is a Claude Code plugin plus a Rust CLI, `tb`, that drives tmux panes the user has pointed it at: running shell commands, sending text to a REPL or TUI, reading the screen back, waiting on a command or a screen state, and handling secret prompts through a companion daemon, `tb-vault`, so a password never has to pass through the agent's own transcript.
 
 ## Why it's worth having
 
@@ -83,7 +83,7 @@ It's not the right tool for work the agent can do in its own isolated shell with
 claude plugin marketplace add navistau/claude-marketplace
 ```
 
-Then install `claude-tmux-bridge` from that marketplace. The `tb` and `tb-vault` binaries are downloaded automatically the next time Claude Code starts.
+Then install `tmux-bridge` from that marketplace. The `tb` and `tb-vault` binaries are downloaded automatically the next time Claude Code starts.
 
 ### Building from source
 
