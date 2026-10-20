@@ -251,8 +251,54 @@ fn shell_escape(s: &str) -> String {
 // Main
 // ---------------------------------------------------------------------------
 
+const USAGE: &str = "\
+tb-vault: in-memory secret daemon for tb (started on demand by `tb`)
+
+Usage: tb-vault [OPTIONS]
+
+Options:
+  -h, --help     Print this help and exit
+  -V, --version  Print the version and exit
+
+With no options, binds the per-user vault socket and serves until killed.";
+
+/// What the command line asks for. Decided before anything is bound.
+#[derive(Debug, PartialEq, Eq)]
+enum Invocation {
+    Serve,
+    Help,
+    Version,
+    Unknown(String),
+}
+
+fn parse_args<I: IntoIterator<Item = String>>(args: I) -> Invocation {
+    let mut args = args.into_iter();
+    match args.next().as_deref() {
+        None => Invocation::Serve,
+        Some("-h" | "--help") => Invocation::Help,
+        Some("-V" | "--version") => Invocation::Version,
+        Some(other) => Invocation::Unknown(other.to_string()),
+    }
+}
+
 #[tokio::main(flavor = "current_thread")]
 async fn main() -> Result<(), Box<dyn std::error::Error>> {
+    match parse_args(std::env::args().skip(1)) {
+        Invocation::Serve => {}
+        Invocation::Help => {
+            println!("{USAGE}");
+            return Ok(());
+        }
+        Invocation::Version => {
+            println!("tb-vault {}", env!("CARGO_PKG_VERSION"));
+            return Ok(());
+        }
+        Invocation::Unknown(arg) => {
+            eprintln!("tb-vault: unrecognised argument '{arg}'\n\n{USAGE}");
+            std::process::exit(2);
+        }
+    }
+
     let path = socket_path();
 
     // Remove stale socket file on startup

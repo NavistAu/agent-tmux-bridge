@@ -18,6 +18,9 @@ allowed to reach or do.
   timer was created instead of when it fired, so an expired `@tb_grant` badge
   could linger and a stale timer could clear a newer code. The comparison now
   runs at fire time.
+- `tb-vault --help` (and `-h`, `--version`, `-V`) print and exit instead of
+  binding the socket and starting the daemon; unknown arguments are refused
+  with exit status 2.
 
 ## [2.1.1] - 2026-10-20
 
