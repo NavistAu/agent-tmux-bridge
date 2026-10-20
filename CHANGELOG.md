@@ -12,6 +12,13 @@ allowed to reach or do.
 
 ## [Unreleased]
 
+### Fixed
+
+- The grant-code expiry timer compared the badge against its own value when the
+  timer was created instead of when it fired, so an expired `@tb_grant` badge
+  could linger and a stale timer could clear a newer code. The comparison now
+  runs at fire time.
+
 ## [2.1.1] - 2026-10-20
 
 ### Added

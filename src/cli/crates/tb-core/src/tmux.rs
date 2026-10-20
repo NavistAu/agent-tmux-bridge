@@ -178,7 +178,10 @@ pub fn has_attached_client() -> Result<bool> {
 /// still holds `value` (a newer challenge on the same pane is left alone).
 /// Runs inside the server via `run-shell -b`, so it outlives this process.
 pub fn unset_pane_option_later(pane: &PaneId, option: &str, value: &str, secs: u64) -> Result<()> {
-    let cond = format!("#{{==:#{{{option}}},{value}}}");
+    // `run-shell` expands formats in its command when the job is created. The
+    // doubled `##` survives that pass as a single `#`, so the comparison is
+    // expanded by `if-shell -F` when the timer fires, against the live value.
+    let cond = format!("##{{==:##{{{option}}},{value}}}");
     let cond = shell_quote(&cond);
     let script = format!(
         "sleep {secs}; tmux if-shell -t {pane} -F {cond} 'set-option -p -u -t {pane} {option}'"
@@ -247,4 +250,114 @@ pub fn pipe_pane_start(pane: &PaneId, file: &str) -> Result<()> {
 pub fn pipe_pane_stop(pane: &PaneId) -> Result<()> {
     tmux_cmd(&["pipe-pane", "-t", pane.as_str()])?;
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A private tmux server on its own socket, reached by pointing `TMUX` at
+    /// it so `tmux_cmd` (and the `tmux` that `run-shell` jobs spawn) talk to it.
+    struct PrivateServer {
+        label: String,
+        saved_tmux: Option<String>,
+        pane: PaneId,
+    }
+
+    impl PrivateServer {
+        fn start() -> Option<Self> {
+            let label = format!("tb-unit-{}", std::process::id());
+            let started = Command::new("tmux")
+                .args([
+                    "-L",
+                    &label,
+                    "-f",
+                    "/dev/null",
+                    "new-session",
+                    "-d",
+                    "-s",
+                    "t",
+                    "sh",
+                ])
+                .status()
+                .ok()?;
+            if !started.success() {
+                return None;
+            }
+            let info = Command::new("tmux")
+                .args([
+                    "-L",
+                    &label,
+                    "display-message",
+                    "-p",
+                    "#{socket_path},#{pid},0 #{pane_id}",
+                ])
+                .output()
+                .ok()?;
+            let info = String::from_utf8_lossy(&info.stdout).trim().to_string();
+            let (tmux_env, pane) = info.split_once(' ')?;
+            let saved_tmux = std::env::var("TMUX").ok();
+            // SAFETY: only this test module touches TMUX, and it runs one test.
+            unsafe { std::env::set_var("TMUX", tmux_env) };
+            Some(Self {
+                label,
+                saved_tmux,
+                pane: PaneId::parse(pane).ok()?,
+            })
+        }
+    }
+
+    impl Drop for PrivateServer {
+        fn drop(&mut self) {
+            // SAFETY: see `start`.
+            unsafe {
+                match &self.saved_tmux {
+                    Some(v) => std::env::set_var("TMUX", v),
+                    None => std::env::remove_var("TMUX"),
+                }
+            }
+            let _ = Command::new("tmux")
+                .args(["-L", &self.label, "kill-server"])
+                .status();
+        }
+    }
+
+    fn pane_option(pane: &PaneId, option: &str) -> String {
+        tmux_cmd(&["show-options", "-p", "-v", "-t", pane.as_str(), option])
+            .unwrap_or_default()
+            .trim()
+            .to_string()
+    }
+
+    /// The comparison must run when the timer fires, not when it is created:
+    /// a timer for an old code leaves a newer code alone, and a timer whose
+    /// code is still current clears it.
+    #[test]
+    fn expiry_timer_clears_only_the_code_it_was_set_for() {
+        let Some(server) = PrivateServer::start() else {
+            eprintln!("tmux unavailable; skipping");
+            return;
+        };
+        let pane = &server.pane;
+        let opt = "@tb_grant_test";
+
+        // Old code A has a timer; B replaces it before the timer fires.
+        set_pane_option(pane, opt, "AAAAAA = x (1 use)").unwrap();
+        unset_pane_option_later(pane, opt, "AAAAAA = x (1 use)", 1).unwrap();
+        set_pane_option(pane, opt, "BBBBBB = x (1 use)").unwrap();
+        // B has its own timer, longer than the wait below.
+        unset_pane_option_later(pane, opt, "BBBBBB = x (1 use)", 60).unwrap();
+        std::thread::sleep(Duration::from_millis(2500));
+        assert_eq!(
+            pane_option(pane, opt),
+            "BBBBBB = x (1 use)",
+            "A's timer must not clear B"
+        );
+
+        // A timer whose code is still current does clear it.
+        set_pane_option(pane, opt, "CCCCCC = x (1 use)").unwrap();
+        unset_pane_option_later(pane, opt, "CCCCCC = x (1 use)", 1).unwrap();
+        std::thread::sleep(Duration::from_millis(2500));
+        assert_eq!(pane_option(pane, opt), "", "C's own timer must clear C");
+    }
 }
