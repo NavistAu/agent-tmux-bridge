@@ -21,6 +21,10 @@ allowed to reach or do.
 - `tb-vault --help` (and `-h`, `--version`, `-V`) print and exit instead of
   binding the socket and starting the daemon; unknown arguments are refused
   with exit status 2.
+- Stability no longer reads a continuously scrolling pane as settled. A screen
+  whose rows moved up between samples is now detected as a scroll and counted
+  as a change (not as per-row noise), so `tb run` and `tb await` keep waiting
+  while output streams. Scroll transitions also no longer mark rows volatile.
 
 ## [2.1.1] - 2026-10-20
 
