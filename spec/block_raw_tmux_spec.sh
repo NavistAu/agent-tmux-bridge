@@ -243,4 +243,214 @@ Describe 'block-raw-tmux hook'
       The output should equal ''
     End
   End
+
+  Describe 'tmux as data to a tool that cannot run commands'
+    # The interpreter rule used to fire on any command that held an interpreter
+    # word anywhere (even inside a quoted grep pattern, or in a later `&&`
+    # segment) plus a tmux token anywhere. A tool that cannot run commands and
+    # only carries tmux as an argument does not need that refusal.
+
+    It 'allows a grep pattern that happens to contain an interpreter word'
+      json='{"tool_input":{"command":"grep -E \"a|python3 x tmux\" notes.txt"}}'
+      When call call_hook "$json"
+      The output should equal ''
+    End
+
+    It 'allows rg for tmux followed by an unrelated python run'
+      json='{"tool_input":{"command":"rg -n tmux src && python3 --version"}}'
+      When call call_hook "$json"
+      The output should equal ''
+    End
+
+    It 'allows grep for tmux before an unrelated awk'
+      json='{"tool_input":{"command":"grep -rn tmux README.md; awk \"BEGIN{print 1}\" README.md"}}'
+      When call call_hook "$json"
+      The output should equal ''
+    End
+
+    It 'allows ag with a tmux pattern before node'
+      json='{"tool_input":{"command":"ag tmux . ; node --version"}}'
+      When call call_hook "$json"
+      The output should equal ''
+    End
+
+    It 'allows cat of a tmux config directory before a perl run'
+      json='{"tool_input":{"command":"cat ~/.config/tmux/bindings.conf && perl -v"}}'
+      When call call_hook "$json"
+      The output should equal ''
+    End
+
+    It 'allows head, tail and ls on tmux paths before python'
+      json='{"tool_input":{"command":"head -5 ~/.config/tmux/a; tail -5 ~/.config/tmux/b; ls ~/.config/tmux/; python3 -V"}}'
+      When call call_hook "$json"
+      The output should equal ''
+    End
+
+    It 'allows a jq filter that names tmux before python'
+      json='{"tool_input":{"command":"jq \".tmux | length\" x.json && python3 -V"}}'
+      When call call_hook "$json"
+      The output should equal ''
+    End
+
+    It 'allows sed that only prints matching text, before python'
+      json='{"tool_input":{"command":"sed -n \"/tmux/p\" notes.txt && python3 -V"}}'
+      When call call_hook "$json"
+      The output should equal ''
+    End
+
+    It 'allows an environment assignment in front of the later interpreter'
+      json='{"tool_input":{"command":"rg tmux src && PYTHONPATH=. python3 -V"}}'
+      When call call_hook "$json"
+      The output should equal ''
+    End
+  End
+
+  Describe 'everything that could execute tmux is still refused'
+    # The security boundary. None of these may be narrowed by the data-tool
+    # exemption above.
+
+    It 'denies python -c with tmux in the program'
+      json='{"tool_input":{"command":"python3 -c \"import os; os.system(\\\"tmux ls\\\")\""}}'
+      When call call_hook "$json"
+      The output should include 'deny'
+    End
+
+    It 'denies python even when tmux is only a harmless-looking string'
+      json='{"tool_input":{"command":"python3 -c \"print(\\\"tmux\\\")\""}}'
+      When call call_hook "$json"
+      The output should include 'deny'
+    End
+
+    It 'denies node -e'
+      json='{"tool_input":{"command":"node -e \"require(\\\"child_process\\\").exec(\\\"tmux ls\\\")\""}}'
+      When call call_hook "$json"
+      The output should include 'deny'
+    End
+
+    It 'denies perl -e'
+      json='{"tool_input":{"command":"perl -e \"system(q(tmux ls))\""}}'
+      When call call_hook "$json"
+      The output should include 'deny'
+    End
+
+    It 'denies ruby -e'
+      json='{"tool_input":{"command":"ruby -e \"system(%q(tmux ls))\""}}'
+      When call call_hook "$json"
+      The output should include 'deny'
+    End
+
+    It 'denies bash -c'
+      json='{"tool_input":{"command":"bash -c \"tmux ls\""}}'
+      When call call_hook "$json"
+      The output should include 'deny'
+    End
+
+    It 'denies a login shell -lc'
+      json='{"tool_input":{"command":"zsh -lc \"tmux ls\""}}'
+      When call call_hook "$json"
+      The output should include 'deny'
+    End
+
+    It 'denies awk with system()'
+      json='{"tool_input":{"command":"awk \"BEGIN{system(\\\"tmux ls\\\")}\""}}'
+      When call call_hook "$json"
+      The output should include 'deny'
+    End
+
+    It 'denies sed with the s///e flag'
+      json='{"tool_input":{"command":"echo x | sed \"s/x/tmux ls/e\""}}'
+      When call call_hook "$json"
+      The output should include 'deny'
+    End
+
+    It 'denies the sed e command'
+      json='{"tool_input":{"command":"sed \"1e tmux ls\" file"}}'
+      When call call_hook "$json"
+      The output should include 'deny'
+    End
+
+    It 'denies xargs tmux'
+      json='{"tool_input":{"command":"echo %1 | xargs tmux kill-pane -t"}}'
+      When call call_hook "$json"
+      The output should include 'deny'
+    End
+
+    It 'denies xargs with options before tmux'
+      json='{"tool_input":{"command":"echo %1 | xargs -I {} tmux kill-pane -t {}"}}'
+      When call call_hook "$json"
+      The output should include 'deny'
+    End
+
+    It 'denies env with an assignment before tmux'
+      json='{"tool_input":{"command":"env FOO=1 tmux kill-server"}}'
+      When call call_hook "$json"
+      The output should include 'deny'
+    End
+
+    It 'denies find -exec tmux'
+      json='{"tool_input":{"command":"find . -maxdepth 0 -exec tmux ls ;"}}'
+      When call call_hook "$json"
+      The output should include 'deny'
+    End
+
+    It 'denies eval with tmux'
+      json='{"tool_input":{"command":"eval \"tmux ls\""}}'
+      When call call_hook "$json"
+      The output should include 'deny'
+    End
+
+    It 'denies tmux text piped from grep into xargs sh'
+      json='{"tool_input":{"command":"grep tmux cmds.txt | xargs -I{} sh -c {}"}}'
+      When call call_hook "$json"
+      The output should include 'deny'
+    End
+
+    It 'denies tmux text piped from echo into sed e'
+      json='{"tool_input":{"command":"echo tmux ls | sed e"}}'
+      When call call_hook "$json"
+      The output should include 'deny'
+    End
+
+    It 'denies a data tool followed by python that has tmux itself'
+      json='{"tool_input":{"command":"grep x f && python3 -c \"import os;os.system(\\\"tmux ls\\\")\""}}'
+      When call call_hook "$json"
+      The output should include 'deny'
+    End
+
+    It 'denies tmux text sent into python through a pipe'
+      json='{"tool_input":{"command":"grep tmux cmds.txt | python3 -c \"import os,sys;os.system(sys.stdin.read())\""}}'
+      When call call_hook "$json"
+      The output should include 'deny'
+    End
+
+    It 'denies an interpreter reached through a variable'
+      json='{"tool_input":{"command":"P=python3; $P -c \"import os;os.system(\\\"tmux ls\\\")\""}}'
+      When call call_hook "$json"
+      The output should include 'deny'
+    End
+
+    It 'denies a command substitution that runs tmux inside a grep argument'
+      json='{"tool_input":{"command":"grep \"$(tmux ls)\" f; python3 -V"}}'
+      When call call_hook "$json"
+      The output should include 'deny'
+    End
+
+    It 'denies a non-data command with tmux next to an interpreter'
+      json='{"tool_input":{"command":"git commit -m \"tmux\" && python3 -V"}}'
+      When call call_hook "$json"
+      The output should include 'deny'
+    End
+
+    It 'denies an unbalanced quote hiding an interpreter segment'
+      json='{"tool_input":{"command":"grep tmux f; python3 -c \"os.system(1)"}}'
+      When call call_hook "$json"
+      The output should include 'deny'
+    End
+
+    It 'denies ripgrep running a preprocessor'
+      json='{"tool_input":{"command":"rg --pre tmux x ."}}'
+      When call call_hook "$json"
+      The output should include 'deny'
+    End
+  End
 End

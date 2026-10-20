@@ -69,6 +69,8 @@ cmd_pos="${lead}(${wrappers}[[:space:]]+(-[^[:space:]]+[[:space:]]+)*)*([^[:spac
 # A bash regex cannot parse a Python or Perl one-liner, so any interpreter
 # invocation in a command that also mentions tmux is refused whole. Over-broad
 # on purpose: the alternative is pretending to inspect something we cannot.
+# The only narrowing is the quote-aware pass below, and it exempts nothing but
+# tools that cannot run commands.
 interp="${lead}([^[:space:];&|]*/)?(python[0-9.]*|perl|ruby|node|deno|bun|php|osascript|expect|awk)([[:space:]]|\$)"
 shell_c="${lead}([^[:space:];&|]*/)?(sh|bash|zsh|dash|ksh|fish)[[:space:]]+(-[a-zA-Z]*c)([[:space:]]|\$)"
 
@@ -93,6 +95,254 @@ is_interp=0
 if printf '%s' "$cmd" | grep -qE "$interp" || printf '%s' "$cmd" | grep -qE "$shell_c"; then
   is_interp=1
 fi
+
+# --- Quote-aware refinement of the interpreter rule ---
+# The regexes above cannot tell a command word from text inside a quoted
+# argument, so `grep -E 'a|python3 tmux' f` or `rg tmux src && python3 -V` were
+# refused as interpreter invocations. `ANALYZER` below tokenizes the command
+# the way the shell would and reports one of:
+#
+#   unknown   it could not (command substitution, heredoc, subshell, process
+#             substitution, unbalanced quote). The regex verdict above stands.
+#   clear     no segment can execute tmux. Overrides the regex verdict ONLY
+#             when every segment carrying a tmux token is a tool that cannot
+#             run commands (grep/rg/ag, cat/head/tail/ls, jq, plain sed, ...)
+#             and none of them pipes into anything.
+#   interp    some segment is an interpreter / `sh -c` / eval / `$var` command
+#             word, or a wrapper, find/fd -exec, `sed e`, `rg --pre` that
+#             reaches tmux, or tmux text is piped into one of those.
+#   tmuxexec  as `interp`, and a wrapper (env FOO=1, xargs -I{}, ...) ends up
+#             running tmux itself in a way `cmd_pos` cannot see.
+#
+# An analyzer failure (python missing, a bug) degrades to `unknown`, i.e. to the
+# old behaviour, never to an allow.
+# (`read -d ''` rather than `$(cat <<EOF)`: macOS's /bin/bash 3.2 mis-parses a
+# heredoc with unbalanced quotes or parentheses inside a command substitution.)
+IFS= read -r -d '' ANALYZER <<'PY' || true
+import re, sys
+
+cmd = sys.stdin.read()
+TOK = re.compile(r'(^|[^A-Za-z0-9_.-])tmux([^A-Za-z0-9_.-]|$)')
+
+
+def scan(s):
+    """Split into (words, raw, separator) segments, or None if not analyzable."""
+    segs, words, w = [], [], None
+    start, i, n = 0, 0, len(s)
+
+    def flush():
+        nonlocal w
+        if w is not None:
+            words.append(w)
+            w = None
+
+    def end(sep, at):
+        nonlocal words, start
+        flush()
+        segs.append((words, s[start:at], sep))
+        words = []
+        start = at + len(sep)
+
+    while i < n:
+        c = s[i]
+        nxt = s[i + 1] if i + 1 < n else ''
+        if c == "'":
+            j = s.find("'", i + 1)
+            if j < 0:
+                return None
+            w = (w or '') + s[i + 1:j]
+            i = j + 1
+        elif c == '"':
+            j, buf = i + 1, ''
+            while j < n and s[j] != '"':
+                if s[j] == '\\' and j + 1 < n:
+                    buf += s[j + 1]
+                    j += 2
+                    continue
+                if s[j] == '`' or s.startswith('$(', j):
+                    return None
+                buf += s[j]
+                j += 1
+            if j >= n:
+                return None
+            w = (w or '') + buf
+            i = j + 1
+        elif c == '\\':
+            if nxt == '\n':
+                i += 2
+            else:
+                w = (w or '') + nxt
+                i += 2
+        elif c in ' \t':
+            flush()
+            i += 1
+        elif c == '\n':
+            end('\n', i)
+            i += 1
+        elif c == ';':
+            end(';', i)
+            i += 1
+        elif c == '|':
+            sep = '||' if nxt == '|' else '|&' if nxt == '&' else '|'
+            end(sep, i)
+            i += len(sep)
+        elif c == '&':
+            if nxt == '&':
+                end('&&', i)
+                i += 2
+            elif nxt == '>' or (i > 0 and s[i - 1] in '<>'):
+                w = (w or '') + c
+                i += 1
+            else:
+                end('&', i)
+                i += 1
+        elif c in '<>':
+            if nxt == '(' or (c == '<' and nxt == '<'):
+                return None
+            w = (w or '') + c
+            i += 1
+        elif c == '`' or c in '()' or (c == '$' and nxt == '('):
+            return None
+        else:
+            w = (w or '') + c
+            i += 1
+    end('', n)
+    return segs
+
+
+INTERP = re.compile(
+    r'(python[0-9.]*|perl|ruby|node|deno|bun|php|osascript|expect|awk|gawk|mawk|nawk|'
+    r'lua|luajit|tclsh|wish|Rscript|julia|jshell|eval)')
+SHELLS = {'sh', 'bash', 'zsh', 'dash', 'ksh', 'fish'}
+WRAPPERS = {'env', 'command', 'exec', 'sudo', 'doas', 'nohup', 'time', 'builtin',
+            'stdbuf', 'nice', 'setsid', 'timeout', 'watch', 'parallel', 'xargs'}
+DATA = {'grep', 'egrep', 'fgrep', 'zgrep', 'rg', 'ag', 'ack', 'cat', 'bat', 'less',
+        'more', 'head', 'tail', 'ls', 'jq', 'wc', 'sort', 'uniq', 'cut', 'tr', 'stat',
+        'file', 'diff', 'cmp', 'echo', 'printf', 'sed', 'fd', 'find'}
+RESERVED = {'!', 'if', 'then', 'else', 'elif', 'fi', 'do', 'done', 'while', 'until',
+            '{', '}', 'case', 'esac'}
+ASSIGN = re.compile(r'[A-Za-z_][A-Za-z0-9_]*=')
+REDIR = re.compile(r'[0-9]*(&>|>>?|<)')
+# sed's `e` command / `s///e` flag execute text. `-f` scripts cannot be seen.
+SED_E = re.compile(
+    r'(^|[;{}\s!0-9$/])e($|[\s;}])'
+    r'|s(.)(?:(?!\2)[^\\]|\\.)*\2(?:(?!\2)[^\\]|\\.)*\2[0-9gIiMmpw]*e')
+
+
+def command_index(words):
+    i = 0
+    while i < len(words):
+        x = words[i]
+        if ASSIGN.match(x) or x in RESERVED:
+            i += 1
+        elif REDIR.fullmatch(x):
+            i += 2
+        elif REDIR.match(x):
+            i += 1
+        else:
+            return i
+    return None
+
+
+def resolve(words, depth=0):
+    """Class of the command a segment runs: TMUX, INTERP, DATA, EXECSEG or OTHER."""
+    i = command_index(words)
+    if i is None or depth > 8:
+        return 'OTHER'
+    w = words[i]
+    rest = words[i + 1:]
+    base = w.rsplit('/', 1)[-1]
+    if '$' in w:
+        return 'INTERP'
+    if base == 'tmux':
+        return 'TMUX'
+    if INTERP.fullmatch(base):
+        return 'INTERP'
+    if base in SHELLS:
+        return 'INTERP' if any(re.fullmatch(r'-[a-zA-Z]*c[a-zA-Z]*', a) for a in rest) else 'OTHER'
+    if base in WRAPPERS:
+        k = 0
+        while k < len(rest) and (rest[k].startswith('-') or ASSIGN.match(rest[k])
+                                 or re.fullmatch(r'[0-9.]+[smhd]?|\{\}', rest[k])):
+            k += 1
+        if k >= len(rest):
+            return 'OTHER'
+        inner = resolve(rest[k:], depth + 1)
+        return 'EXECSEG' if inner in ('OTHER', 'EXECSEG') else inner
+    if base in ('find', 'fd'):
+        for k, a in enumerate(rest):
+            if a in ('-exec', '-execdir', '-ok', '-okdir', '-x', '-X', '--exec', '--exec-batch'):
+                inner = resolve(rest[k + 1:], depth + 1)
+                return 'EXECSEG' if inner in ('OTHER', 'EXECSEG') else inner
+        return 'DATA'
+    if base == 'rg' and any(a.startswith('--pre') for a in rest):
+        return 'EXECSEG'
+    if base == 'sed':
+        if any(a in ('-f', '--file') or a.startswith('--file=') for a in rest):
+            return 'EXECSEG'
+        return 'EXECSEG' if any(SED_E.search(a) for a in rest) else 'DATA'
+    return 'DATA' if base in DATA else 'OTHER'
+
+
+def analyze():
+    segs = scan(cmd)
+    if segs is None:
+        return 'unknown'
+    classes = [resolve(w) for w, _, _ in segs]
+    has = [bool(TOK.search(raw)) for _, raw, _ in segs]
+    if not any(has):
+        return 'unknown'
+    piped = [sep in ('|', '|&') for _, _, sep in segs]
+    # Is a tmux-bearing segment earlier in the same pipeline?
+    fed = []
+    seen = False
+    for i in range(len(segs)):
+        fed.append(seen)
+        seen = (seen or has[i]) if piped[i] else False
+    out = set()
+    for i, c in enumerate(classes):
+        # A plain `tmux ...` at the start of a segment is the regex rules' job
+        # (they also own the list-keys allowlist). Anything else that ends up
+        # running tmux (env FOO=1 tmux, xargs tmux, FOO=1 tmux) is ours.
+        if c == 'TMUX' and segs[i][0][0].rsplit('/', 1)[-1] != 'tmux':
+            out.add('tmuxexec')
+        if c == 'EXECSEG' and (has[i] or fed[i]):
+            out.add('interp')
+    # An executor fed tmux text through a pipe: `grep tmux f | xargs -I{} sh -c {}`.
+    for i, c in enumerate(classes):
+        if c == 'INTERP' and fed[i]:
+            out.add('interp')
+    if 'INTERP' in classes:
+        exempt = all(classes[i] == 'DATA' and not piped[i] for i in range(len(segs)) if has[i])
+        if not exempt:
+            out.add('interp')
+    return ' '.join(sorted(out)) if out else 'clear'
+
+
+try:
+    print(analyze())
+except Exception:
+    print('unknown')
+PY
+
+verdict="$(printf '%s' "$cmd" | python3 -c "$ANALYZER" 2>/dev/null || echo unknown)"
+force_deny=0
+case "$verdict" in
+  unknown | '') ;; # the regex verdict stands
+  clear) is_interp=0 ;;
+  *)
+    case "$verdict" in
+      *interp*) is_interp=1 ;;
+      *) is_interp=0 ;;
+    esac
+    case "$verdict" in
+      *tmuxexec*)
+        is_cmd_pos=1
+        force_deny=1
+        ;;
+    esac
+    ;;
+esac
 
 # --- Pure-config allowlist ---
 # Only subcommands that CANNOT take a `-t` target. `show-options`, `show-hooks`
@@ -132,6 +382,7 @@ $invocations
 EOF
 fi
 
+[ "$force_deny" -eq 1 ] && all_allowed=0
 [ "$all_allowed" -eq 1 ] && exit 0
 
 # --- A live grant overrides the denial, and spends a use ---

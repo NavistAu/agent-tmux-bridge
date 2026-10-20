@@ -25,6 +25,17 @@ allowed to reach or do.
   whose rows moved up between samples is now detected as a scroll and counted
   as a change (not as per-row noise), so `tb run` and `tb await` keep waiting
   while output streams. Scroll transitions also no longer mark rows volatile.
+- The raw-tmux hook no longer refuses a command just because it holds an
+  interpreter word (even inside a quoted grep pattern or a later `&&` segment)
+  next to a tmux token that only a tool which cannot run commands (grep/rg/ag,
+  cat/head/tail/ls, jq, plain sed) carries as data. The hook now tokenizes the
+  command quote-aware; anything it cannot tokenize keeps the old, stricter
+  verdict.
+- Raw-tmux hook (security): closed forms that reached tmux without a refusal:
+  `env FOO=1 tmux`, `FOO=1 tmux`, `xargs [opts] tmux`, `find -exec tmux`,
+  `sed` with the `e` command or `s///e` flag, `rg --pre`, `eval`, and tmux text
+  piped into an interpreter, xargs or `sed e`. The scope/grant model is
+  unchanged; only the hook's coverage grew.
 
 ## [2.1.1] - 2026-10-20
 
