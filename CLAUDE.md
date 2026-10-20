@@ -1,4 +1,4 @@
-# tmux-claude-bridge
+# tmux-bridge
 
 ## Toolchain
 
