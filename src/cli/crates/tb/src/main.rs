@@ -5,7 +5,7 @@ use tb_core::render::Format;
 mod commands;
 
 #[derive(Parser)]
-#[command(name = "tb", about = "tmux-claude-bridge: shared workspace CLI")]
+#[command(name = "tb", about = "tmux-bridge: shared workspace CLI")]
 struct Cli {
     #[command(subcommand)]
     command: Commands,
