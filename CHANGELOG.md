@@ -14,6 +14,11 @@ allowed to reach or do.
 
 ### Fixed
 
+- `ensure-binary.sh` no longer leaves `tb/tb-receipt.json` and
+  `tb-vault/tb-vault-receipt.json` in `~/.config`. The installer's receipt now
+  lands in `$CLAUDE_PLUGIN_DATA` beside the binaries; nothing reads it. Receipts
+  already in `~/.config/tb` and `~/.config/tb-vault` can be deleted.
+
 - The grant-code expiry timer compared the badge against its own value when the
   timer was created instead of when it fired, so an expired `@tb_grant` badge
   could linger and a stale timer could clear a newer code. The comparison now

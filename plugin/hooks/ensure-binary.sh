@@ -112,7 +112,9 @@ for SPEC in "tb:TB" "tb-vault:TB_VAULT"; do
   # <PREFIX>_INSTALL_DIR is a PREFIX, not the final bin dir — dist's
   # generated installer appends /bin itself. Pass ${DATA_DIR}, never
   # ${DATA_DIR}/bin, or binaries land one directory too deep.
-  if ! env "${ENV_PREFIX}_INSTALL_DIR=${DATA_DIR}" "${ENV_PREFIX}_NO_MODIFY_PATH=1" "${ENV_PREFIX}_PRINT_QUIET=1" \
+  # XDG_CONFIG_HOME: the installer writes its receipt under it, and nothing
+  # reads that receipt (install-updater is off), so keep it out of ~/.config.
+  if ! env "XDG_CONFIG_HOME=${DATA_DIR}" "${ENV_PREFIX}_INSTALL_DIR=${DATA_DIR}" "${ENV_PREFIX}_NO_MODIFY_PATH=1" "${ENV_PREFIX}_PRINT_QUIET=1" \
       bash "${TMP}/${INSTALLER}"; then
     warn "${INSTALLER} v${RESOLVED} failed"
     exit 0
