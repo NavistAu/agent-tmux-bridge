@@ -1,0 +1,12 @@
+{
+  "name": "agent-tmux-bridge",
+  "version": "2.1.1",
+  "description": "Work alongside users in their tmux sessions — shared workspace for SSH, REPLs, builds, and interactive terminals",
+  "private": true,
+  "pi": {
+    "skills": [
+      "skills"
+    ]
+  },
+  "license": "AGPL-3.0-only"
+}

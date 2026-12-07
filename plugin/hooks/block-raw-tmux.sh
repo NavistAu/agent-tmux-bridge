@@ -17,9 +17,24 @@
 set -euo pipefail
 
 input="$(cat)"
-cmd="$(printf '%s' "$input" \
-  | python3 -c 'import json,sys; print(json.load(sys.stdin).get("tool_input",{}).get("command",""))' \
-  2>/dev/null || true)"
+parsed="$(printf '%s' "$input" \
+  | python3 -c '
+import json, sys
+d = json.load(sys.stdin)
+if isinstance(d.get("toolCall"), dict):
+    print("agy")
+    print(d["toolCall"].get("args", {}).get("CommandLine", ""))
+else:
+    print("claude")
+    print(d.get("tool_input", {}).get("command", ""))
+' 2>/dev/null || true)"
+if [[ "$parsed" == *$'\n'* ]]; then
+  harness="${parsed%%$'\n'*}"
+  cmd="${parsed#*$'\n'}"
+else
+  harness="${parsed:-claude}"
+  cmd=""
+fi
 
 # Fast path: no standalone `tmux` token, nothing to decide.
 #
@@ -39,12 +54,18 @@ emit() { # emit <allow|deny|ask> <reason>
   # Compact separators so the payload keeps the exact shape this hook has
   # always emitted (`"permissionDecision":"deny"`, no spaces) — the spec and
   # anything else reading it match on that literal string.
-  python3 -c '
+  if [ "${harness:-claude}" = "agy" ]; then
+    python3 -c '
+import json,sys
+print(json.dumps({"decision":sys.argv[1],"reason":sys.argv[2]}, separators=(",",":")))' "$1" "$2"
+  else
+    python3 -c '
 import json,sys
 print(json.dumps({"hookSpecificOutput":{
   "hookEventName":"PreToolUse",
   "permissionDecision":sys.argv[1],
   "permissionDecisionReason":sys.argv[2]}}, separators=(",",":")))' "$1" "$2"
+  fi
   exit 0
 }
 

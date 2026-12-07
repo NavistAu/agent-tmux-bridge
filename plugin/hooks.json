@@ -1,0 +1,23 @@
+{
+  "tmux-bridge": {
+    "SessionStart": [
+      {
+        "type": "command",
+        "command": "./hooks/ensure-binary.sh",
+        "timeout": 30
+      }
+    ],
+    "PreToolUse": [
+      {
+        "matcher": "run_command",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "./hooks/block-raw-tmux.sh",
+            "timeout": 10
+          }
+        ]
+      }
+    ]
+  }
+}

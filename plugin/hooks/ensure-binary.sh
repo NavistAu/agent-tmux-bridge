@@ -9,8 +9,8 @@ set -euo pipefail
 # session start: any problem here just means tb/tb-vault are unavailable
 # this session, retried next time.
 
-PLUGIN_ROOT="${CLAUDE_PLUGIN_ROOT}"
-DATA_DIR="${CLAUDE_PLUGIN_DATA}"
+PLUGIN_ROOT="${PLUGIN_ROOT:-${CLAUDE_PLUGIN_ROOT:-${CODEX_PLUGIN_ROOT:-$(cd "$(dirname "$0")/.." && pwd)}}}"
+DATA_DIR="${PLUGIN_DATA:-${CLAUDE_PLUGIN_DATA:-${XDG_DATA_HOME:-$HOME/.local/share}/agent-plugins/tmux-bridge}}"
 REPO="navistau/claude-tmux-bridge"
 BIN_DIR="${DATA_DIR}/bin"
 VERSION_FILE="${DATA_DIR}/.binary-version"
