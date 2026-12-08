@@ -11,7 +11,7 @@ set -euo pipefail
 
 PLUGIN_ROOT="${PLUGIN_ROOT:-${CLAUDE_PLUGIN_ROOT:-${CODEX_PLUGIN_ROOT:-$(cd "$(dirname "$0")/.." && pwd)}}}"
 DATA_DIR="${PLUGIN_DATA:-${CLAUDE_PLUGIN_DATA:-${XDG_DATA_HOME:-$HOME/.local/share}/agent-plugins/tmux-bridge}}"
-REPO="navistau/claude-tmux-bridge"
+REPO="navistau/agent-tmux-bridge"
 BIN_DIR="${DATA_DIR}/bin"
 VERSION_FILE="${DATA_DIR}/.binary-version"
 LAST_CHECK="${DATA_DIR}/.last-check"
